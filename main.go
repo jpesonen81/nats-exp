@@ -4,7 +4,7 @@ Copyright © 2022 NAME HERE <EMAIL ADDRESS>
 */
 package main
 
-import "natikka/cmd"
+import "nats-exp/cmd"
 
 func main() {
 	cmd.Execute()

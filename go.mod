@@ -1,4 +1,4 @@
-module natikka
+module nats-exp
 
 go 1.18
 
