@@ -6,4 +6,4 @@ services:
       - "4222:4222"
       - "8222:8222"
     restart: unless-stopped
-    command: ["-js"]
+    command: ["-js", "-m", "8222"]
