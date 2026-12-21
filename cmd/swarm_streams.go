@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"strings"
@@ -71,38 +72,71 @@ func generateStreamSpecs(gen streamGeneratorConfig, rng *rand.Rand) []streamSpec
 }
 
 func provisionStream(ctx context.Context, js jetstream.JetStream, spec streamSpec) error {
-	_, err := js.CreateOrUpdateStream(ctx, jetstream.StreamConfig{
+	stream, err := js.Stream(ctx, spec.Name)
+	if err == nil {
+		return prepareExistingSwarmStream(ctx, js, stream, spec)
+	}
+
+	config := jetstream.StreamConfig{
 		Name:      spec.Name,
 		Subjects:  []string{spec.Subject},
 		Retention: spec.RetentionPolicy,
 		MaxAge:    spec.MaxAge,
-	})
+	}
+	_, err = js.CreateStream(ctx, config)
 	if err != nil {
-		return fmt.Errorf("create stream %q: %w", spec.Name, err)
+		stream, lookupErr := js.Stream(ctx, spec.Name)
+		if lookupErr != nil {
+			return fmt.Errorf("create stream %q: %w", spec.Name, err)
+		}
+		return prepareExistingSwarmStream(ctx, js, stream, spec)
 	}
 	return nil
 }
 
-// provisionStreams creates (or updates) every generated stream,
-// skipping-and-counting failures, and errors only if none could
-// be provisioned.
+type streamConfigCompatibilityError struct {
+	err error
+}
+
+func (e *streamConfigCompatibilityError) Error() string {
+	return e.err.Error()
+}
+
+func (e *streamConfigCompatibilityError) Unwrap() error {
+	return e.err
+}
+
+func prepareExistingSwarmStream(ctx context.Context, js jetstream.JetStream, stream jetstream.Stream, spec streamSpec) error {
+	info, err := stream.Info(ctx)
+	if err != nil {
+		return fmt.Errorf("fetch stream %q info: %w", spec.Name, err)
+	}
+	if info.Config.Retention != spec.RetentionPolicy {
+		return &streamConfigCompatibilityError{err: fmt.Errorf(
+			"existing stream %q has retention %v, plan requires %v",
+			spec.Name, info.Config.Retention, spec.RetentionPolicy)}
+	}
+	if info.Config.MaxAge != spec.MaxAge {
+		return &streamConfigCompatibilityError{err: fmt.Errorf(
+			"existing stream %q has max age %s, plan requires %s",
+			spec.Name, info.Config.MaxAge, spec.MaxAge)}
+	}
+	return ensureStreamSubjects(ctx, js, info.Config, []string{spec.Subject})
+}
+
+// provisionStreams creates missing streams and updates only the
+// subject list of compatible existing streams. Incompatible
+// configurations fail the provisioning run.
 func provisionStreams(ctx context.Context, js jetstream.JetStream, gen streamGeneratorConfig, rng *rand.Rand, stats *swarmStats) ([]streamSpec, error) {
 	var ok []streamSpec
 	for _, spec := range generateStreamSpecs(gen, rng) {
 		if err := provisionStream(ctx, js, spec); err != nil {
-			// A pre-existing stream from an earlier run may
-			// reject updates (e.g. retention changes). Adopt
-			// it when its subjects already satisfy the spec.
-			if existing, ferr := js.Stream(ctx, spec.Name); ferr == nil {
-				if info, ierr := existing.Info(ctx); ierr == nil && subjectCoveredByAny(spec.Subject, info.Config.Subjects) {
-					stats.logEvent(fmt.Sprintf("Adopting existing stream %s (update rejected: %v)", spec.Name, err))
-					ok = append(ok, spec)
-					stats.StreamsProvisioned.Add(1)
-					continue
-				}
-			}
 			stats.StreamErrors.Add(1)
 			stats.logEvent(fmt.Sprintf("ERR creating %s: %v", spec.Name, err))
+			var compatibilityErr *streamConfigCompatibilityError
+			if errors.As(err, &compatibilityErr) {
+				return ok, err
+			}
 			continue
 		}
 		ok = append(ok, spec)

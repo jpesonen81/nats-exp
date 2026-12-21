@@ -187,7 +187,11 @@ func (f *failingRestoreJetStream) DeleteStream(context.Context, string) error {
 	return nil
 }
 
-func (f *failingRestoreJetStream) CreateOrUpdateStream(context.Context, jetstream.StreamConfig) (jetstream.Stream, error) {
+func (f *failingRestoreJetStream) Stream(context.Context, string) (jetstream.Stream, error) {
+	return nil, errors.New("stream not found")
+}
+
+func (f *failingRestoreJetStream) CreateStream(context.Context, jetstream.StreamConfig) (jetstream.Stream, error) {
 	return nil, errors.New("restore unavailable")
 }
 

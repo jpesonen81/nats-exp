@@ -2,6 +2,8 @@ package cmd
 
 import (
 	"context"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -61,29 +63,31 @@ func TestPublishSubjectDerivation(t *testing.T) {
 	}
 }
 
-func TestProvisionStreamsAdoptsExistingStream(t *testing.T) {
+func TestProvisionStreamPreservesCompatibleExistingConfiguration(t *testing.T) {
 	js := startTestServer(t)
 	ctx := context.Background()
-	stats := &swarmStats{}
-
-	gen := testStreamGen()
-	gen.Retentions = []string{"workqueue"}
-	gen.MaxAgeMin, gen.MaxAgeMax = time.Minute, time.Minute
-	if _, err := provisionStreams(ctx, js, gen, newSwarmRNG(1).NewRand(), stats); err != nil {
-		t.Fatalf("first provision: %v", err)
+	original := jetstream.StreamConfig{
+		Name:      "SW_01",
+		Subjects:  []string{"legacy.>"},
+		Retention: jetstream.WorkQueuePolicy,
+		MaxAge:    time.Minute,
+		Storage:   jetstream.MemoryStorage,
+		MaxBytes:  1 << 20,
+	}
+	if _, err := js.CreateStream(ctx, original); err != nil {
+		t.Fatalf("create existing stream: %v", err)
 	}
 
-	// Second run with a different retention: the server may
-	// reject the update, but the existing streams satisfy the
-	// subjects, so provisioning adopts them instead of failing.
-	gen.Retentions = []string{"limits"}
-	specs, err := provisionStreams(ctx, js, gen, newSwarmRNG(2).NewRand(), stats)
-	if err != nil {
-		t.Fatalf("second provision: %v", err)
+	spec := streamSpec{
+		Name:            original.Name,
+		Subject:         "sw.01.events.>",
+		RetentionPolicy: original.Retention,
+		MaxAge:          original.MaxAge,
 	}
-	if len(specs) != 3 {
-		t.Fatalf("adopted %d specs, want 3", len(specs))
+	if err := provisionStream(ctx, js, spec); err != nil {
+		t.Fatalf("provision compatible existing stream: %v", err)
 	}
+
 	stream, err := js.Stream(ctx, "SW_01")
 	if err != nil {
 		t.Fatalf("fetch stream: %v", err)
@@ -92,8 +96,93 @@ func TestProvisionStreamsAdoptsExistingStream(t *testing.T) {
 	if err != nil {
 		t.Fatalf("info: %v", err)
 	}
-	if info.Config.Retention != jetstream.WorkQueuePolicy {
-		t.Errorf("existing retention changed to %v, want original workqueue kept", info.Config.Retention)
+	if got, want := info.Config.Subjects, []string{"legacy.>", spec.Subject}; !reflect.DeepEqual(got, want) {
+		t.Errorf("subjects = %v, want original binding plus swarm subject %v", got, want)
+	}
+	if info.Config.Retention != original.Retention ||
+		info.Config.MaxAge != original.MaxAge ||
+		info.Config.Storage != original.Storage ||
+		info.Config.MaxBytes != original.MaxBytes {
+		t.Errorf("existing configuration changed: got retention=%v maxAge=%v storage=%v maxBytes=%d",
+			info.Config.Retention, info.Config.MaxAge, info.Config.Storage, info.Config.MaxBytes)
+	}
+}
+
+func TestProvisionStreamRejectsIncompatibleExistingConfiguration(t *testing.T) {
+	tests := []struct {
+		name        string
+		specPolicy  jetstream.RetentionPolicy
+		specMaxAge  time.Duration
+		wantMessage string
+	}{
+		{"retention", jetstream.LimitsPolicy, time.Minute, "retention"},
+		{"max age", jetstream.WorkQueuePolicy, 2 * time.Minute, "max age"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			js := startTestServer(t)
+			ctx := context.Background()
+			original := jetstream.StreamConfig{
+				Name:      "SW_01",
+				Subjects:  []string{"legacy.>"},
+				Retention: jetstream.WorkQueuePolicy,
+				MaxAge:    time.Minute,
+				Storage:   jetstream.MemoryStorage,
+				MaxBytes:  1 << 20,
+			}
+			if _, err := js.CreateStream(ctx, original); err != nil {
+				t.Fatalf("create existing stream: %v", err)
+			}
+			err := provisionStream(ctx, js, streamSpec{
+				Name: "SW_01", Subject: "sw.01.events.>",
+				RetentionPolicy: tc.specPolicy, MaxAge: tc.specMaxAge,
+			})
+			if err == nil || !strings.Contains(err.Error(), tc.wantMessage) {
+				t.Fatalf("provision error = %v, want error containing %q", err, tc.wantMessage)
+			}
+			stream, err := js.Stream(ctx, original.Name)
+			if err != nil {
+				t.Fatalf("fetch existing stream: %v", err)
+			}
+			info, err := stream.Info(ctx)
+			if err != nil {
+				t.Fatalf("info: %v", err)
+			}
+			if !reflect.DeepEqual(info.Config.Subjects, original.Subjects) ||
+				info.Config.Retention != original.Retention ||
+				info.Config.MaxAge != original.MaxAge ||
+				info.Config.Storage != original.Storage ||
+				info.Config.MaxBytes != original.MaxBytes {
+				t.Errorf("incompatible stream was modified: %+v", info.Config)
+			}
+		})
+	}
+}
+
+func TestProvisionStreamsRejectsIncompatibleExistingStream(t *testing.T) {
+	js := startTestServer(t)
+	ctx := context.Background()
+	original := jetstream.StreamConfig{
+		Name:      "SW_01",
+		Subjects:  []string{"sw.01.events.>"},
+		Retention: jetstream.WorkQueuePolicy,
+		MaxAge:    time.Minute,
+	}
+	if _, err := js.CreateStream(ctx, original); err != nil {
+		t.Fatalf("create existing stream: %v", err)
+	}
+	gen := testStreamGen()
+	gen.Count = 1
+	gen.Retentions = []string{"limits"}
+	gen.MaxAgeMin, gen.MaxAgeMax = time.Minute, time.Minute
+
+	stats := &swarmStats{}
+	_, err := provisionStreams(ctx, js, gen, newSwarmRNG(1).NewRand(), stats)
+	if err == nil || !strings.Contains(err.Error(), "retention") {
+		t.Fatalf("provisionStreams error = %v, want incompatible retention error", err)
+	}
+	if stats.StreamErrors.Load() != 1 {
+		t.Errorf("stream errors = %d, want 1", stats.StreamErrors.Load())
 	}
 }
 

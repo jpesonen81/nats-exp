@@ -290,8 +290,17 @@ func TestEnsureStreamAddsOverrideSubjectToExistingStream(t *testing.T) {
 	js := startTestServer(t)
 	ctx := context.Background()
 
-	if err := ensureStream(ctx, js, "TEST_STREAM"); err != nil {
-		t.Fatalf("ensure default stream: %v", err)
+	config := jetstream.StreamConfig{
+		Name:       "TEST_STREAM",
+		Subjects:   []string{"TEST_STREAM.*", "legacy.>"},
+		Retention:  jetstream.WorkQueuePolicy,
+		MaxAge:     time.Minute,
+		Duplicates: time.Second,
+		Storage:    jetstream.MemoryStorage,
+		MaxBytes:   1 << 20,
+	}
+	if _, err := js.CreateStream(ctx, config); err != nil {
+		t.Fatalf("create existing stream: %v", err)
 	}
 	if subjects := streamSubjectsOf(t, ctx, js, "TEST_STREAM"); containsSubject(subjects, "custom.events") {
 		t.Fatalf("precondition: default stream unexpectedly binds custom.events: %v", subjects)
@@ -302,6 +311,22 @@ func TestEnsureStreamAddsOverrideSubjectToExistingStream(t *testing.T) {
 	}
 	if subjects := streamSubjectsOf(t, ctx, js, "TEST_STREAM"); !containsSubject(subjects, "custom.events") {
 		t.Fatalf("updated stream subjects %v do not include override %q", subjects, "custom.events")
+	}
+	stream, err := js.Stream(ctx, "TEST_STREAM")
+	if err != nil {
+		t.Fatalf("fetch updated stream: %v", err)
+	}
+	info, err := stream.Info(ctx)
+	if err != nil {
+		t.Fatalf("fetch updated stream info: %v", err)
+	}
+	if info.Config.Retention != jetstream.WorkQueuePolicy ||
+		info.Config.MaxAge != time.Minute ||
+		info.Config.Duplicates != time.Second ||
+		info.Config.Storage != jetstream.MemoryStorage ||
+		info.Config.MaxBytes != 1<<20 ||
+		!containsSubject(info.Config.Subjects, "legacy.>") {
+		t.Errorf("subject update overwrote existing configuration: %+v", info.Config)
 	}
 
 	if _, err := js.Publish(ctx, "custom.events", []byte("after update")); err != nil {
