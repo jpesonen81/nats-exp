@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 )
 
 // defaultStreamName is used when --stream is not given.
@@ -21,8 +22,8 @@ func signalContext(parent context.Context) (context.Context, context.CancelFunc)
 }
 
 // connectJetStream connects to NATS and returns the connection plus a
-// JetStream context. Errors are wrapped with the failing operation.
-func connectJetStream(url string) (*nats.Conn, nats.JetStreamContext, error) {
+// JetStream client. Errors are wrapped with the failing operation.
+func connectJetStream(url string) (*nats.Conn, jetstream.JetStream, error) {
 	nc, err := nats.Connect(url,
 		nats.Name("nats-exp"),
 		nats.DrainTimeout(10*time.Second),
@@ -30,10 +31,10 @@ func connectJetStream(url string) (*nats.Conn, nats.JetStreamContext, error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("connect to NATS at %s: %w", url, err)
 	}
-	js, err := nc.JetStream()
+	js, err := jetstream.New(nc)
 	if err != nil {
 		nc.Close()
-		return nil, nil, fmt.Errorf("create JetStream context: %w", err)
+		return nil, nil, fmt.Errorf("create JetStream client: %w", err)
 	}
 	return nc, js, nil
 }
@@ -46,16 +47,16 @@ func drainConn(nc *nats.Conn) {
 }
 
 // ensureStream creates the stream if it does not already exist.
-func ensureStream(js nats.JetStreamContext, name string) error {
-	if _, err := js.StreamInfo(name); err == nil {
+func ensureStream(ctx context.Context, js jetstream.JetStream, name string) error {
+	if _, err := js.Stream(ctx, name); err == nil {
 		return nil
 	}
-	if _, err := js.AddStream(&nats.StreamConfig{
+	if _, err := js.CreateStream(ctx, jetstream.StreamConfig{
 		Name:     name,
 		Subjects: []string{name + ".*"},
 	}); err != nil {
 		// Another process may have created the stream concurrently.
-		if _, serr := js.StreamInfo(name); serr == nil {
+		if _, serr := js.Stream(ctx, name); serr == nil {
 			return nil
 		}
 		return fmt.Errorf("create stream %q: %w", name, err)

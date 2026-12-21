@@ -6,7 +6,7 @@ import (
 	"io"
 	"log"
 
-	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/spf13/cobra"
 )
 
@@ -47,30 +47,38 @@ func runConsumeCmd(cmd *cobra.Command, args []string) error {
 	defer drainConn(nc)
 
 	// Ensure the stream exists so consume can start before publish.
-	if err := ensureStream(js, streamName); err != nil {
+	if err := ensureStream(ctx, js, streamName); err != nil {
 		return err
 	}
 
-	return consumeLoop(ctx, js, subscribedSubject(streamName, consumeSubjectFlag), cmd.OutOrStdout(), log.Default())
+	return consumeLoop(ctx, js, streamName,
+		subscribedSubject(streamName, consumeSubjectFlag),
+		cmd.OutOrStdout(), log.Default())
 }
 
-// consumeLoop subscribes to subject and prints received messages
-// until ctx is cancelled, then unsubscribes.
-func consumeLoop(ctx context.Context, js nats.JetStreamContext, subject string, out io.Writer, logger *log.Logger) error {
-	sub, err := js.Subscribe(subject, func(m *nats.Msg) {
-		fmt.Fprintf(out, "Received a JetStream message: %s - %s\n", string(m.Data), m.Subject)
+// consumeLoop consumes messages from stream matching subject (as the
+// consumer's filter subject) and prints them until ctx is cancelled.
+func consumeLoop(ctx context.Context, js jetstream.JetStream, stream, subject string, out io.Writer, logger *log.Logger) error {
+	cons, err := js.CreateOrUpdatePushConsumer(ctx, stream, jetstream.ConsumerConfig{
+		DeliverSubject: js.Conn().NewInbox(),
+		DeliverPolicy:  jetstream.DeliverAllPolicy,
+		AckPolicy:      jetstream.AckExplicitPolicy,
+		FilterSubject:  subject,
+	})
+	if err != nil {
+		return fmt.Errorf("create consumer on stream %q filtering %q: %w", stream, subject, err)
+	}
+
+	cc, err := cons.Consume(func(m jetstream.Msg) {
+		fmt.Fprintf(out, "Received a JetStream message: %s - %s\n", string(m.Data()), m.Subject())
 		if err := m.Ack(); err != nil {
-			logger.Printf("ack message on %q: %v", m.Subject, err)
+			logger.Printf("ack message on %q: %v", m.Subject(), err)
 		}
 	})
 	if err != nil {
-		return fmt.Errorf("subscribe to %q: %w", subject, err)
+		return fmt.Errorf("consume from stream %q: %w", stream, err)
 	}
-	defer func() {
-		if err := sub.Unsubscribe(); err != nil {
-			logger.Printf("unsubscribe from %q: %v", subject, err)
-		}
-	}()
+	defer cc.Stop()
 
 	<-ctx.Done()
 	return nil

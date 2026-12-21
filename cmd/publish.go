@@ -4,10 +4,10 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"math/rand"
+	"math/rand/v2"
 	"time"
 
-	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/spf13/cobra"
 )
 
@@ -48,7 +48,7 @@ func runPublishCmd(cmd *cobra.Command, args []string) error {
 	defer drainConn(nc)
 	log.Println("Connected to NATS")
 
-	if err := ensureStream(js, streamName); err != nil {
+	if err := ensureStream(ctx, js, streamName); err != nil {
 		return err
 	}
 
@@ -57,13 +57,13 @@ func runPublishCmd(cmd *cobra.Command, args []string) error {
 
 // randomInterval returns a random delay of 1-5 seconds.
 func randomInterval() time.Duration {
-	return time.Duration(1+rand.Intn(5)) * time.Second
+	return time.Duration(1+rand.IntN(5)) * time.Second
 }
 
 // publishLoop publishes a timestamped message every interval() until
 // ctx is cancelled. A publish failure aborts the loop with the error
 // instead of being silently dropped.
-func publishLoop(ctx context.Context, js nats.JetStreamContext, subject string, logger *log.Logger, interval func() time.Duration) error {
+func publishLoop(ctx context.Context, js jetstream.JetStream, subject string, logger *log.Logger, interval func() time.Duration) error {
 	for {
 		select {
 		case <-ctx.Done():
@@ -72,7 +72,7 @@ func publishLoop(ctx context.Context, js nats.JetStreamContext, subject string, 
 		}
 
 		msg := "Time " + time.Now().Format("15:04:05")
-		if _, err := js.Publish(subject, []byte(msg)); err != nil {
+		if _, err := js.Publish(ctx, subject, []byte(msg)); err != nil {
 			return fmt.Errorf("publish to %q: %w", subject, err)
 		}
 		logger.Println("Published: " + msg)
