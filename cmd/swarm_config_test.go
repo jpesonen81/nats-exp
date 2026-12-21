@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"math"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"strings"
@@ -219,21 +220,43 @@ func TestSwarmServerURLPrecedence(t *testing.T) {
 }
 
 func TestSwarmRNGDeterministic(t *testing.T) {
-	a := newSwarmRNG(42).NewRand()
-	b := newSwarmRNG(42).NewRand()
+	a := newSwarmRNG(42).RandFor("test", 0)
+	b := newSwarmRNG(42).RandFor("test", 0)
 	for i := 0; i < 3; i++ {
 		if x, y := a.Uint64(), b.Uint64(); x != y {
 			t.Fatalf("same seed diverged at step %d: %v != %v", i, x, y)
 		}
 	}
-	c := newSwarmRNG(43).NewRand()
-	if c.Uint64() == newSwarmRNG(42).NewRand().Uint64() {
+	c := newSwarmRNG(43).RandFor("test", 0)
+	if c.Uint64() == newSwarmRNG(42).RandFor("test", 0).Uint64() {
 		t.Error("different seeds produced identical first value")
 	}
 }
 
+func TestSwarmRNGAssignmentsIgnoreRequestOrder(t *testing.T) {
+	makeAssignments := func(order []uint64) map[uint64]*rand.Rand {
+		root := newSwarmRNG(42)
+		assignments := make(map[uint64]*rand.Rand, len(order))
+		for _, poolID := range order {
+			assignments[poolID] = root.RandFor("publisher-pool", poolID)
+		}
+		return assignments
+	}
+
+	first := makeAssignments([]uint64{1, 2, 3})
+	reversed := makeAssignments([]uint64{3, 2, 1})
+	for poolID, firstRNG := range first {
+		reversedRNG := reversed[poolID]
+		for draw := 0; draw < 4; draw++ {
+			if firstValue, reversedValue := firstRNG.Uint64(), reversedRNG.Uint64(); firstValue != reversedValue {
+				t.Fatalf("pool %d assignment diverged at draw %d: %d != %d", poolID, draw, firstValue, reversedValue)
+			}
+		}
+	}
+}
+
 func TestRandomHelpersBounds(t *testing.T) {
-	rng := newSwarmRNG(7).NewRand()
+	rng := newSwarmRNG(7).RandFor("bounds", 0)
 	for i := 0; i < 100; i++ {
 		if got := randomDuration(rng, 10*time.Millisecond, 20*time.Millisecond); got < 10*time.Millisecond || got >= 20*time.Millisecond {
 			t.Fatalf("randomDuration out of bounds: %v", got)

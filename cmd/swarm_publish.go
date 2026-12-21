@@ -28,7 +28,7 @@ func specsInSectorRange(specs []streamSpec, min, max int) []streamSpec {
 // managePubPool spawns publisher workers up to the target pool
 // size at the spawn interval. It returns only after ctx is done
 // AND every spawned worker has finished.
-func managePubPool(ctx context.Context, nc *nats.Conn, js jetstream.JetStream, specs []streamSpec, cfg pubPoolConfig, rng *swarmRNG, stats *swarmStats) {
+func managePubPool(ctx context.Context, nc *nats.Conn, js jetstream.JetStream, specs []streamSpec, cfg pubPoolConfig, poolRNG *rand.Rand, stats *swarmStats) {
 	candidates := specsInSectorRange(specs, cfg.SectorMin, cfg.SectorMax)
 	if len(candidates) == 0 {
 		stats.logEvent(fmt.Sprintf("PUB pool %s: no provisioned streams in sector range [%d, %d]", cfg.Role, cfg.SectorMin, cfg.SectorMax))
@@ -55,17 +55,18 @@ func managePubPool(ctx context.Context, nc *nats.Conn, js jetstream.JetStream, s
 			stats.ActivePubs.Add(1)
 			seq++
 			id := fmt.Sprintf("%s-%d", cfg.Role, seq)
-			ttl := randomDuration(rng.NewRand(), cfg.TTLMin, cfg.TTLMax)
+			ttl := randomDuration(poolRNG, cfg.TTLMin, cfg.TTLMax)
+			workerRNG := childRand(poolRNG)
 			stats.logEvent(fmt.Sprintf("PUB + %s spawned (TTL %s)", id, ttl.Round(time.Second)))
 
 			poolWG.Add(1)
-			go func(workerID string, life time.Duration) {
+			go func(workerID string, life time.Duration, workerRNG *rand.Rand) {
 				defer poolWG.Done()
 				defer poolActive.Add(-1)
 				defer stats.ActivePubs.Add(-1)
 				defer stats.logEvent(fmt.Sprintf("PUB - %s retired", workerID))
-				publishWorker(ctx, nc, js, candidates, cfg, workerID, rng.NewRand(), life, stats)
-			}(id, ttl)
+				publishWorker(ctx, nc, js, candidates, cfg, workerID, workerRNG, life, stats)
+			}(id, ttl, workerRNG)
 		}
 	}
 }

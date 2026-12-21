@@ -11,7 +11,7 @@ import (
 
 func TestSampleSpecsDistinct(t *testing.T) {
 	candidates := []streamSpec{{Index: 1}, {Index: 2}, {Index: 3}, {Index: 4}}
-	got := sampleSpecs(newSwarmRNG(3).NewRand(), candidates, 2)
+	got := sampleSpecs(newSwarmRNG(3).RandFor("test-sample", 0), candidates, 2)
 	if len(got) != 2 {
 		t.Fatalf("got %d specs, want 2", len(got))
 	}
@@ -22,7 +22,7 @@ func TestSampleSpecsDistinct(t *testing.T) {
 		}
 		seen[s.Index] = true
 	}
-	if got := sampleSpecs(newSwarmRNG(3).NewRand(), candidates, 10); len(got) != 4 {
+	if got := sampleSpecs(newSwarmRNG(3).RandFor("test-sample", 0), candidates, 10); len(got) != 4 {
 		t.Errorf("oversample: got %d, want capped at 4", len(got))
 	}
 }
@@ -34,7 +34,7 @@ func runSubPoolFor(t *testing.T, cfg subPoolConfig, runFor time.Duration) *swarm
 	defer cancel()
 
 	stats := &swarmStats{}
-	specs, err := provisionStreams(ctx, js, testStreamGen(), newSwarmRNG(1).NewRand(), stats)
+	specs, err := provisionStreams(ctx, js, testStreamGen(), newSwarmRNG(1).RandFor("test-provision", 0), stats)
 	if err != nil {
 		t.Fatalf("provision: %v", err)
 	}
@@ -54,7 +54,7 @@ func runSubPoolFor(t *testing.T, cfg subPoolConfig, runFor time.Duration) *swarm
 
 	done := make(chan struct{})
 	go func() {
-		manageSubPool(ctx, js, specs, cfg, newSwarmRNG(99), stats, consumers)
+		manageSubPool(ctx, js, specs, cfg, newSwarmRNG(99).RandFor("test-subscriber-pool", 0), stats, consumers)
 		close(done)
 	}()
 
@@ -112,7 +112,7 @@ func TestRunSwarmCleansUpOnlyOwnedConsumers(t *testing.T) {
 	gen.Retentions = []string{"limits"}
 	gen.MaxAgeMin, gen.MaxAgeMax = time.Minute, time.Minute
 	stats := &swarmStats{}
-	specs, err := provisionStreams(context.Background(), js, gen, newSwarmRNG(1).NewRand(), stats)
+	specs, err := provisionStreams(context.Background(), js, gen, newSwarmRNG(1).RandFor("test-provision", 0), stats)
 	if err != nil {
 		t.Fatalf("provision stream: %v", err)
 	}

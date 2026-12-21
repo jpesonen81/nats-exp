@@ -53,7 +53,7 @@ func TestRunChaosReaperPurges(t *testing.T) {
 	gen := chaosGen()
 	gen.ChaosDeleteProb, gen.ChaosPurgeProb = 0, 1
 	stats := &swarmStats{}
-	specs, err := provisionStreams(ctx, js, gen, newSwarmRNG(1).NewRand(), stats)
+	specs, err := provisionStreams(ctx, js, gen, newSwarmRNG(1).RandFor("test-provision", 0), stats)
 	if err != nil {
 		t.Fatalf("provision: %v", err)
 	}
@@ -65,7 +65,7 @@ func TestRunChaosReaperPurges(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		runChaosReaper(ctx, js, specs, stats, 1, newSwarmRNG(5).NewRand())
+		runChaosReaper(ctx, js, specs, stats, 1, newSwarmRNG(5).RandFor("test-reaper", 1))
 		close(done)
 	}()
 
@@ -93,14 +93,14 @@ func TestRunChaosReaperDeletesAndRespawns(t *testing.T) {
 	gen := chaosGen()
 	gen.ChaosDeleteProb, gen.ChaosPurgeProb = 1, 0
 	stats := &swarmStats{}
-	specs, err := provisionStreams(ctx, js, gen, newSwarmRNG(1).NewRand(), stats)
+	specs, err := provisionStreams(ctx, js, gen, newSwarmRNG(1).RandFor("test-provision", 0), stats)
 	if err != nil {
 		t.Fatalf("provision: %v", err)
 	}
 
 	done := make(chan struct{})
 	go func() {
-		runChaosReaper(ctx, js, specs, stats, 1, newSwarmRNG(5).NewRand())
+		runChaosReaper(ctx, js, specs, stats, 1, newSwarmRNG(5).RandFor("test-reaper", 1))
 		close(done)
 	}()
 
@@ -140,7 +140,7 @@ func TestRunChaosReaperRestoresDeletedStreamAfterCancellation(t *testing.T) {
 	gen := chaosGen()
 	gen.ChaosDeleteProb, gen.ChaosPurgeProb = 1, 0
 	stats := &swarmStats{}
-	specs, err := provisionStreams(context.Background(), js, gen, newSwarmRNG(1).NewRand(), stats)
+	specs, err := provisionStreams(context.Background(), js, gen, newSwarmRNG(1).RandFor("test-provision", 0), stats)
 	if err != nil {
 		t.Fatalf("provision: %v", err)
 	}
@@ -148,7 +148,7 @@ func TestRunChaosReaperRestoresDeletedStreamAfterCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- runChaosReaper(ctx, js, specs, stats, 1, newSwarmRNG(5).NewRand())
+		done <- runChaosReaper(ctx, js, specs, stats, 1, newSwarmRNG(5).RandFor("test-reaper", 1))
 	}()
 
 	deadline := time.Now().Add(5 * time.Second)
@@ -203,7 +203,7 @@ func TestRunChaosReaperReturnsRestorationFailure(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- runChaosReaper(ctx, js, specs, &swarmStats{}, 1, newSwarmRNG(5).NewRand())
+		done <- runChaosReaper(ctx, js, specs, &swarmStats{}, 1, newSwarmRNG(5).RandFor("test-reaper", 1))
 	}()
 	select {
 	case <-js.deleted:

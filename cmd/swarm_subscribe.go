@@ -43,7 +43,7 @@ func pauseCtx(ctx context.Context, d time.Duration) bool {
 // manageSubPool spawns roaming subscriber workers up to the target
 // pool size at the spawn interval. It returns only after ctx is
 // done AND every spawned worker has finished.
-func manageSubPool(ctx context.Context, js jetstream.JetStream, specs []streamSpec, cfg subPoolConfig, rng *swarmRNG, stats *swarmStats, consumers *swarmConsumerSet) {
+func manageSubPool(ctx context.Context, js jetstream.JetStream, specs []streamSpec, cfg subPoolConfig, poolRNG *rand.Rand, stats *swarmStats, consumers *swarmConsumerSet) {
 	candidates := specsInSectorRange(specs, cfg.SectorMin, cfg.SectorMax)
 	if len(candidates) == 0 {
 		stats.logEvent(fmt.Sprintf("SUB pool %s: no provisioned streams in sector range [%d, %d]", cfg.Role, cfg.SectorMin, cfg.SectorMax))
@@ -70,36 +70,37 @@ func manageSubPool(ctx context.Context, js jetstream.JetStream, specs []streamSp
 			stats.ActiveSubs.Add(1)
 			seq++
 			id := fmt.Sprintf("%s-%d", cfg.Role, seq)
-			ttl := randomDuration(rng.NewRand(), cfg.TTLMin, cfg.TTLMax)
+			ttl := randomDuration(poolRNG, cfg.TTLMin, cfg.TTLMax)
+			workerRNG := childRand(poolRNG)
 			stats.logEvent(fmt.Sprintf("SUB + %s spawned (TTL %s)", id, ttl.Round(time.Second)))
 
 			poolWG.Add(1)
-			go func(workerID string, life time.Duration) {
+			go func(workerID string, life time.Duration, workerRNG *rand.Rand) {
 				defer poolWG.Done()
 				defer poolActive.Add(-1)
 				defer stats.ActiveSubs.Add(-1)
 				defer stats.logEvent(fmt.Sprintf("SUB - %s retired", workerID))
-				subscribeWorker(ctx, js, candidates, cfg, workerID, rng, life, stats, consumers)
-			}(id, ttl)
+				subscribeWorker(ctx, js, candidates, cfg, workerID, workerRNG, life, stats, consumers)
+			}(id, ttl, workerRNG)
 		}
 	}
 }
 
-func subscribeWorker(ctx context.Context, js jetstream.JetStream, candidates []streamSpec, cfg subPoolConfig, workerID string, rng *swarmRNG, life time.Duration, stats *swarmStats, consumers *swarmConsumerSet) {
+func subscribeWorker(ctx context.Context, js jetstream.JetStream, candidates []streamSpec, cfg subPoolConfig, workerID string, workerRNG *rand.Rand, life time.Duration, stats *swarmStats, consumers *swarmConsumerSet) {
 	wCtx, wCancel := context.WithTimeout(ctx, life)
 	defer wCancel()
 
-	workerRng := rng.NewRand()
-	numStreams := randomInt(workerRng, cfg.StreamsPerWorkerMin, cfg.StreamsPerWorkerMax)
-	chosen := sampleSpecs(workerRng, candidates, numStreams)
+	numStreams := randomInt(workerRNG, cfg.StreamsPerWorkerMin, cfg.StreamsPerWorkerMax)
+	chosen := sampleSpecs(workerRNG, candidates, numStreams)
 
 	var subWG sync.WaitGroup
 	for _, spec := range chosen {
+		streamRNG := childRand(workerRNG)
 		subWG.Add(1)
-		go func(spec streamSpec) {
+		go func(spec streamSpec, streamRNG *rand.Rand) {
 			defer subWG.Done()
-			consumeStreamLoop(wCtx, js, spec, cfg, rng.NewRand(), stats, consumers)
-		}(spec)
+			consumeStreamLoop(wCtx, js, spec, cfg, streamRNG, stats, consumers)
+		}(spec, streamRNG)
 	}
 	subWG.Wait()
 }

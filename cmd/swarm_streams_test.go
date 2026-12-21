@@ -24,7 +24,7 @@ func testStreamGen() streamGeneratorConfig {
 }
 
 func TestGenerateStreamSpecs(t *testing.T) {
-	specs := generateStreamSpecs(testStreamGen(), newSwarmRNG(7).NewRand())
+	specs := generateStreamSpecs(testStreamGen(), newSwarmRNG(7).RandFor("test-provision", 0))
 	if len(specs) != 3 {
 		t.Fatalf("got %d specs, want 3", len(specs))
 	}
@@ -177,7 +177,7 @@ func TestProvisionStreamsRejectsIncompatibleExistingStream(t *testing.T) {
 	gen.MaxAgeMin, gen.MaxAgeMax = time.Minute, time.Minute
 
 	stats := &swarmStats{}
-	_, err := provisionStreams(ctx, js, gen, newSwarmRNG(1).NewRand(), stats)
+	_, err := provisionStreams(ctx, js, gen, newSwarmRNG(1).RandFor("test-provision", 0), stats)
 	if err == nil || !strings.Contains(err.Error(), "retention") {
 		t.Fatalf("provisionStreams error = %v, want incompatible retention error", err)
 	}
@@ -195,7 +195,7 @@ func TestProvisionStreams(t *testing.T) {
 	gen.Retentions = []string{"workqueue"}
 	gen.MaxAgeMin, gen.MaxAgeMax = time.Minute, time.Minute
 
-	specs, err := provisionStreams(ctx, js, gen, newSwarmRNG(1).NewRand(), stats)
+	specs, err := provisionStreams(ctx, js, gen, newSwarmRNG(1).RandFor("test-provision", 0), stats)
 	if err != nil {
 		t.Fatalf("provisionStreams: %v", err)
 	}

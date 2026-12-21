@@ -2,6 +2,8 @@ package cmd
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"math/rand/v2"
@@ -85,7 +87,7 @@ func runSwarmCmd(cmd *cobra.Command, args []string) error {
 
 func runSwarm(ctx context.Context, js jetstream.JetStream, plan swarmPlan, allowChaos bool, rng *swarmRNG) (swarmStatsSnapshot, error) {
 	stats := &swarmStats{}
-	streams, err := provisionStreams(ctx, js, plan.Streams, rng.NewRand(), stats)
+	streams, err := provisionStreams(ctx, js, plan.Streams, rng.RandFor("stream-provisioning", 0), stats)
 	if err != nil {
 		return stats.snapshot(), err
 	}
@@ -104,32 +106,47 @@ func runSwarm(ctx context.Context, js jetstream.JetStream, plan swarmPlan, allow
 	stats.logEvent("Booting swarm simulation...")
 	nc := js.Conn()
 
-	var wg sync.WaitGroup
-	reaperErrors := make(chan error, 3)
+	reaperRNGs := make([]*rand.Rand, 0, 3)
 	if chaosEnabled(plan, allowChaos) {
-		for i := 0; i < 3; i++ {
-			wg.Add(1)
-			go func(reaperID int) {
-				defer wg.Done()
-				if err := runChaosReaper(ctx, js, streams, stats, reaperID+1, rng.NewRand()); err != nil {
-					reaperErrors <- fmt.Errorf("chaos reaper %d: %w", reaperID+1, err)
-				}
-			}(i)
+		for i := 1; i <= 3; i++ {
+			reaperRNGs = append(reaperRNGs, rng.RandFor("chaos-reaper", uint64(i)))
 		}
 	}
-	for _, cfg := range plan.Publishers {
-		wg.Add(1)
-		go func(cfg pubPoolConfig) {
-			defer wg.Done()
-			managePubPool(ctx, nc, js, streams, cfg, rng, stats)
-		}(cfg)
+	publisherRNGs := make([]*rand.Rand, len(plan.Publishers))
+	for i := range plan.Publishers {
+		publisherRNGs[i] = rng.RandFor("publisher-pool", uint64(i))
 	}
-	for _, cfg := range plan.Subscribers {
+	subscriberRNGs := make([]*rand.Rand, len(plan.Subscribers))
+	for i := range plan.Subscribers {
+		subscriberRNGs[i] = rng.RandFor("subscriber-pool", uint64(i))
+	}
+
+	var wg sync.WaitGroup
+	reaperErrors := make(chan error, 3)
+	if len(reaperRNGs) > 0 {
+		for i, reaperRNG := range reaperRNGs {
+			wg.Add(1)
+			go func(reaperID int, reaperRNG *rand.Rand) {
+				defer wg.Done()
+				if err := runChaosReaper(ctx, js, streams, stats, reaperID+1, reaperRNG); err != nil {
+					reaperErrors <- fmt.Errorf("chaos reaper %d: %w", reaperID+1, err)
+				}
+			}(i, reaperRNG)
+		}
+	}
+	for i, cfg := range plan.Publishers {
 		wg.Add(1)
-		go func(cfg subPoolConfig) {
+		go func(cfg pubPoolConfig, poolRNG *rand.Rand) {
 			defer wg.Done()
-			manageSubPool(ctx, js, streams, cfg, rng, stats, consumers)
-		}(cfg)
+			managePubPool(ctx, nc, js, streams, cfg, poolRNG, stats)
+		}(cfg, publisherRNGs[i])
+	}
+	for i, cfg := range plan.Subscribers {
+		wg.Add(1)
+		go func(cfg subPoolConfig, poolRNG *rand.Rand) {
+			defer wg.Done()
+			manageSubPool(ctx, js, streams, cfg, poolRNG, stats, consumers)
+		}(cfg, subscriberRNGs[i])
 	}
 	wg.Wait()
 	close(reaperErrors)
@@ -164,23 +181,31 @@ func swarmServerURL(planURL string) string {
 	return nats.DefaultURL
 }
 
-// swarmRNG is a factory for per-goroutine *rand.Rand instances
-// seeded deterministically from a master PCG when --seed is set.
+// swarmRNG derives independent random streams from stable labels and IDs,
+// so concurrent startup order cannot affect random assignments.
 type swarmRNG struct {
-	mu  sync.Mutex
-	pcg *rand.PCG
+	seed uint64
 }
 
 func newSwarmRNG(seed int64) *swarmRNG {
 	if seed == 0 {
 		seed = int64(rand.Uint64())
 	}
-	s := uint64(seed)
-	return &swarmRNG{pcg: rand.NewPCG(s, s^0x9e3779b97f4a7c15)}
+	return &swarmRNG{seed: uint64(seed)}
 }
 
-func (r *swarmRNG) NewRand() *rand.Rand {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return rand.New(rand.NewPCG(r.pcg.Uint64(), r.pcg.Uint64()))
+func (r *swarmRNG) RandFor(label string, id uint64) *rand.Rand {
+	material := make([]byte, 16+len(label))
+	binary.LittleEndian.PutUint64(material[:8], r.seed)
+	copy(material[8:], label)
+	binary.LittleEndian.PutUint64(material[8+len(label):], id)
+	digest := sha256.Sum256(material)
+	return rand.New(rand.NewPCG(
+		binary.LittleEndian.Uint64(digest[:8]),
+		binary.LittleEndian.Uint64(digest[8:16]),
+	))
+}
+
+func childRand(parent *rand.Rand) *rand.Rand {
+	return rand.New(rand.NewPCG(parent.Uint64(), parent.Uint64()))
 }

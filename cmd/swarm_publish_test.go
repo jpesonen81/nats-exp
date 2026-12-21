@@ -27,14 +27,14 @@ func runPubPoolFor(t *testing.T, cfg pubPoolConfig, runFor time.Duration) *swarm
 	defer cancel()
 
 	stats := &swarmStats{}
-	specs, err := provisionStreams(ctx, js, testStreamGen(), newSwarmRNG(1).NewRand(), stats)
+	specs, err := provisionStreams(ctx, js, testStreamGen(), newSwarmRNG(1).RandFor("test-provision", 0), stats)
 	if err != nil {
 		t.Fatalf("provision: %v", err)
 	}
 
 	done := make(chan struct{})
 	go func() {
-		managePubPool(ctx, js.Conn(), js, specs, cfg, newSwarmRNG(99), stats)
+		managePubPool(ctx, js.Conn(), js, specs, cfg, newSwarmRNG(99).RandFor("test-publisher-pool", 0), stats)
 		close(done)
 	}()
 
@@ -98,7 +98,7 @@ func TestPublishWorkerRogueTrafficUsesCoreDirectly(t *testing.T) {
 		PublishInterval: 10 * time.Millisecond,
 		RogueCoreProb:   1,
 	}
-	publishWorker(ctx, js.Conn(), fake, []streamSpec{{Subject: "sw.01.events.>"}}, cfg, "PUB-1", newSwarmRNG(2).NewRand(), time.Second, stats)
+	publishWorker(ctx, js.Conn(), fake, []streamSpec{{Subject: "sw.01.events.>"}}, cfg, "PUB-1", newSwarmRNG(2).RandFor("test-publisher", 0), time.Second, stats)
 
 	snap := stats.snapshot()
 	if jsCalls.Load() != 0 {
@@ -142,7 +142,7 @@ func TestPublishWorkerFallsBackToCoreAfterTransientJetStreamError(t *testing.T) 
 		Role: "PUB", PublishInterval: 10 * time.Millisecond,
 		EventTypes: []string{"temp"},
 	}
-	publishWorker(ctx, nc, fake, []streamSpec{{Subject: "sw.01.events.>"}}, cfg, "PUB-1", newSwarmRNG(1).NewRand(), time.Second, stats)
+	publishWorker(ctx, nc, fake, []streamSpec{{Subject: "sw.01.events.>"}}, cfg, "PUB-1", newSwarmRNG(1).RandFor("test-publisher", 0), time.Second, stats)
 
 	snap := stats.snapshot()
 	if snap.JSPubErr != 1 || snap.CorePubOK != 1 || snap.CorePubErr != 0 {
