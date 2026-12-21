@@ -1,0 +1,46 @@
+# Example swarm simulation plan for `nats-exp swarm`.
+# Chaos (delete/purge) additionally requires the --allow-chaos flag.
+
+simulation:
+  name: "hyper-chaos"
+  duration: "5m"
+  nats_url: "nats://127.0.0.1:4222"
+
+stream_generator:
+  count: 20
+  name_prefix: "SWARM_"
+  subject_template: "swarm.%02d.events.>"
+  retentions: ["limits", "workqueue", "interest"]
+  max_age:
+    min: "30s"
+    max: "10m"
+  chaos_delete_prob: 0.05
+  chaos_purge_prob: 0.10
+
+publishers:
+  - role: "PUB"
+    target_pool_size: 6
+    spawn_interval: "2s"
+    ttl:
+      min: "30s"
+      max: "2m"
+    publish:
+      interval: "500ms"
+      sector_range: [1, 20]
+      event_types: ["temp", "pressure", "alert"]
+      rogue_core_prob: 0.05
+
+subscribers:
+  - role: "SUB"
+    target_pool_size: 40
+    spawn_interval: "200ms"
+    ttl:
+      min: "5s"
+      max: "30s"
+    consume:
+      streams_per_worker: {min: 1, max: 4}
+      sector_range: [1, 20]
+      work_duration:
+        min: "10ms"
+        max: "500ms"
+      failure_probability: 0.05

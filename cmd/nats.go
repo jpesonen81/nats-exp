@@ -286,14 +286,17 @@ func ensureStreamWithSubject(ctx context.Context, js jetstream.JetStream, name, 
 	if err != nil {
 		return fmt.Errorf("fetch stream %q info: %w", name, err)
 	}
-	missing := missingStreamSubjects(desired, info.Config.Subjects)
+	return ensureStreamSubjects(ctx, js, info.Config, desired)
+}
+
+func ensureStreamSubjects(ctx context.Context, js jetstream.JetStream, config jetstream.StreamConfig, desired []string) error {
+	missing := missingStreamSubjects(desired, config.Subjects)
 	if len(missing) == 0 {
 		return nil
 	}
-	cfg := info.Config
-	cfg.Subjects = append(append([]string{}, info.Config.Subjects...), missing...)
-	if _, err := js.UpdateStream(ctx, cfg); err != nil {
-		return fmt.Errorf("update stream %q subjects %v: %w", name, missing, err)
+	config.Subjects = append(append([]string{}, config.Subjects...), missing...)
+	if _, err := js.UpdateStream(ctx, config); err != nil {
+		return fmt.Errorf("update stream %q subjects %v: %w", config.Name, missing, err)
 	}
 	return nil
 }
