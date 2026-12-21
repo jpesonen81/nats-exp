@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -110,6 +111,18 @@ func TestLoadSwarmPlanInvalid(t *testing.T) {
 			s = strings.Replace(s, "chaos_delete_prob: 0.1", "chaos_delete_prob: 0.8", 1)
 			return strings.Replace(s, "chaos_purge_prob: 0.1", "chaos_purge_prob: 0.8", 1)
 		}, "chaos"},
+		{"NaN chaos delete probability", func(s string) string {
+			return strings.Replace(s, "chaos_delete_prob: 0.1", "chaos_delete_prob: .nan", 1)
+		}, "chaos_delete_prob"},
+		{"NaN chaos purge probability", func(s string) string {
+			return strings.Replace(s, "chaos_purge_prob: 0.1", "chaos_purge_prob: .nan", 1)
+		}, "chaos_purge_prob"},
+		{"NaN rogue core probability", func(s string) string {
+			return strings.Replace(s, "rogue_core_prob: 0", "rogue_core_prob: .nan", 1)
+		}, "rogue_core_prob"},
+		{"NaN subscriber failure probability", func(s string) string {
+			return strings.Replace(s, "failure_probability: 0.1", "failure_probability: .nan", 1)
+		}, "failure_probability"},
 		{"sector beyond streams", func(s string) string {
 			return strings.Replace(s, "sector_range: [1, 3]", "sector_range: [1, 9]", 1)
 		}, "sector_range"},
@@ -153,6 +166,14 @@ func TestLoadSwarmPlanInvalid(t *testing.T) {
 				t.Errorf("error %q does not contain %q", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestCheckProbRejectsInfiniteValues(t *testing.T) {
+	for _, value := range []float64{math.Inf(1), math.Inf(-1)} {
+		if err := checkProb(value, "test_probability"); err == nil || !strings.Contains(err.Error(), "finite") {
+			t.Errorf("checkProb(%v) = %v, want finite-value error", value, err)
+		}
 	}
 }
 

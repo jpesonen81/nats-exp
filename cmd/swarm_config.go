@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"math/rand/v2"
 	"os"
 	"strings"
@@ -175,6 +176,9 @@ func parseDurationRange(r durationRangeYAML, field string) (time.Duration, time.
 }
 
 func checkProb(p float64, field string) error {
+	if math.IsNaN(p) || math.IsInf(p, 0) {
+		return fmt.Errorf("%s: probability must be finite, got %v", field, p)
+	}
 	if p < 0 || p > 1 {
 		return fmt.Errorf("%s: probability must be in [0, 1], got %v", field, p)
 	}
