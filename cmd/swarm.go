@@ -48,7 +48,7 @@ func runSwarmCmd(cmd *cobra.Command, args []string) error {
 		plan.Duration = swarmDurationOverride
 	}
 
-	chaos := swarmAllowChaos && (plan.Streams.ChaosDeleteProb > 0 || plan.Streams.ChaosPurgeProb > 0)
+	chaos := chaosEnabled(plan, swarmAllowChaos)
 	fmt.Fprintf(cmd.OutOrStdout(),
 		"plan %q valid: %d streams, %d publisher pool(s), %d subscriber pool(s), duration %s, chaos %v\n",
 		plan.Name, plan.Streams.Count, len(plan.Publishers), len(plan.Subscribers), plan.Duration, chaos)
@@ -78,6 +78,15 @@ func runSwarmCmd(cmd *cobra.Command, args []string) error {
 	fmt.Fprintf(cmd.OutOrStdout(), "Provisioned %d stream(s)\n", len(streams))
 
 	var wg sync.WaitGroup
+	if chaos {
+		for i := 0; i < 3; i++ {
+			wg.Add(1)
+			go func(reaperID int) {
+				defer wg.Done()
+				runChaosReaper(ctx, js, streams, stats, reaperID, rng.NewRand())
+			}(i + 1)
+		}
+	}
 	for _, cfg := range plan.Publishers {
 		wg.Add(1)
 		go func(cfg pubPoolConfig) {
