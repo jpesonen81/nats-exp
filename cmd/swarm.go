@@ -75,7 +75,22 @@ func runSwarmCmd(cmd *cobra.Command, args []string) error {
 		return shutdownResult(ctx, err)
 	}
 	stats.logEvent("Booting swarm simulation...")
-	fmt.Fprintf(cmd.OutOrStdout(), "Provisioned %d stream(s); pools/chaos start in later phases\n", len(streams))
+	fmt.Fprintf(cmd.OutOrStdout(), "Provisioned %d stream(s)\n", len(streams))
+
+	var wg sync.WaitGroup
+	for _, cfg := range plan.Publishers {
+		wg.Add(1)
+		go func(cfg pubPoolConfig) {
+			defer wg.Done()
+			managePubPool(ctx, nc, js, streams, cfg, rng, stats)
+		}(cfg)
+	}
+	wg.Wait()
+
+	snap := stats.snapshot()
+	fmt.Fprintf(cmd.OutOrStdout(),
+		"Simulation complete: streams=%d jsPubOK=%d jsPubErr=%d corePubOK=%d corePubErr=%d\n",
+		snap.StreamsProvisioned, snap.JSPubOK, snap.JSPubErr, snap.CorePubOK, snap.CorePubErr)
 	return nil
 }
 

@@ -21,6 +21,7 @@ type swarmStats struct {
 	JSPubErr   atomic.Uint64
 	CorePubOK  atomic.Uint64
 	CorePubErr atomic.Uint64
+	RogueCore  atomic.Uint64
 
 	SubAck    atomic.Uint64
 	SubNak    atomic.Uint64
@@ -57,6 +58,7 @@ type swarmStatsSnapshot struct {
 	JSPubErr           uint64
 	CorePubOK          uint64
 	CorePubErr         uint64
+	RogueCore          uint64
 	SubAck             uint64
 	SubNak             uint64
 	SubAckErr          uint64
@@ -76,6 +78,7 @@ func (s *swarmStats) snapshot() swarmStatsSnapshot {
 		JSPubErr:           s.JSPubErr.Load(),
 		CorePubOK:          s.CorePubOK.Load(),
 		CorePubErr:         s.CorePubErr.Load(),
+		RogueCore:          s.RogueCore.Load(),
 		SubAck:             s.SubAck.Load(),
 		SubNak:             s.SubNak.Load(),
 		SubAckErr:          s.SubAckErr.Load(),

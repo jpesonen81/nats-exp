@@ -12,6 +12,7 @@ import (
 
 // streamSpec is one provisioned stream in a swarm run.
 type streamSpec struct {
+	Index           int // 1-based sector number from generation
 	Name            string
 	Subject         string // stream subject pattern, e.g. "swarm.05.events.>"
 	Retention       string
@@ -56,6 +57,7 @@ func generateStreamSpecs(gen streamGeneratorConfig, rng *rand.Rand) []streamSpec
 	for i := 1; i <= gen.Count; i++ {
 		retention := gen.Retentions[rng.IntN(len(gen.Retentions))]
 		specs = append(specs, streamSpec{
+			Index:           i,
 			Name:            streamNameFor(gen.NamePrefix, i),
 			Subject:         streamSubjectFor(gen.SubjectTemplate, i),
 			Retention:       retention,
