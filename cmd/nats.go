@@ -127,20 +127,42 @@ func stripUserinfo(s string) string {
 	return prefix + authority + tail
 }
 
-// drainConn gracefully drains the connection, logging any failure.
-// The drain runs in a goroutine so a cancelled ctx (shutdown
-// already requested) abandons it promptly instead of blocking
-// exit for the full drain timeout; otherwise the drain completes
-// normally (bounded by the connection's DrainTimeout).
-func drainConn(ctx context.Context, nc *nats.Conn) {
-	done := make(chan error, 1)
-	go func() { done <- nc.Drain() }()
+// drainGracePeriod bounds how long drainConn waits for a drain to
+// complete before forcing the connection closed. It exceeds the
+// connection's subscription drain timeout (10s, see
+// connectJetStream) plus the library's publish-flush timeout (5s),
+// so a normal drain finishes well within it.
+var drainGracePeriod = 20 * time.Second
+
+// drainConn gracefully drains the connection and waits for the
+// drain to actually finish (the connection reaching CLOSED) before
+// returning, so process exit cannot truncate pending messages or
+// acknowledgments still being flushed. The wait is bounded by
+// drainGracePeriod — independent of the (already cancelled)
+// command context — after which the connection is explicitly
+// closed and we still wait for closure before returning.
+func drainConn(nc *nats.Conn) {
+	if nc == nil || nc.IsClosed() {
+		return
+	}
+	closedCh := nc.StatusChanged(nats.CLOSED)
+	defer nc.RemoveStatusListener(closedCh)
+
+	if err := nc.Drain(); err != nil {
+		log.Printf("drain connection: %v", err)
+	}
+	if nc.IsClosed() {
+		return
+	}
+
+	timer := time.NewTimer(drainGracePeriod)
+	defer timer.Stop()
 	select {
-	case err := <-done:
-		if err != nil {
-			log.Printf("drain connection: %v", err)
-		}
-	case <-ctx.Done():
+	case <-closedCh:
+	case <-timer.C:
+		log.Printf("drain timed out after %s; closing connection", drainGracePeriod)
+		nc.Close()
+		<-closedCh
 	}
 }
 

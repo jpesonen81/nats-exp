@@ -76,7 +76,7 @@ func runPublishCmd(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return shutdownResult(ctx, err)
 	}
-	defer drainConn(ctx, nc)
+	defer drainConn(nc)
 	log.Println("Connected to NATS")
 
 	if err := ensureStreamWithSubject(ctx, js, streamName, subject); err != nil {

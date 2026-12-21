@@ -86,7 +86,7 @@ func runConsumeCmd(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return shutdownResult(ctx, err)
 	}
-	defer drainConn(ctx, nc)
+	defer drainConn(nc)
 
 	// Ensure the stream exists (supporting the requested subject) so
 	// consume can start before publish.
