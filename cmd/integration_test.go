@@ -78,7 +78,7 @@ func TestConsumeBeforePublish(t *testing.T) {
 	lines := make(chan string, 10)
 	errCh := make(chan error, 1)
 	go func() {
-		errCh <- consumeLoop(ctx, js, "TEST_STREAM", "TEST_STREAM.*", lineWriter{lines}, discardLogger())
+		errCh <- consumeLoop(ctx, js, consumeOptions{stream: "TEST_STREAM", subject: "TEST_STREAM.*"}, lineWriter{lines}, discardLogger())
 	}()
 
 	if _, err := js.Publish(ctx, "TEST_STREAM.subj", []byte("hello")); err != nil {
@@ -116,8 +116,10 @@ func TestPublishLoopPublishesAndStops(t *testing.T) {
 
 	errCh := make(chan error, 1)
 	go func() {
-		errCh <- publishLoop(ctx, js, "TEST_STREAM.subj", discardLogger(),
-			func() time.Duration { return 10 * time.Millisecond })
+		errCh <- publishLoop(ctx, js, publishOptions{
+			subject:  "TEST_STREAM.subj",
+			interval: func() time.Duration { return 10 * time.Millisecond },
+		}, discardLogger())
 	}()
 
 	deadline := time.Now().Add(5 * time.Second)
@@ -151,8 +153,10 @@ func TestPublishLoopReturnsPublishError(t *testing.T) {
 
 	// No stream binds this subject, so publishing must fail loudly
 	// instead of being silently dropped.
-	err := publishLoop(context.Background(), js, "NOSTREAM.subj", discardLogger(),
-		func() time.Duration { return time.Millisecond })
+	err := publishLoop(context.Background(), js, publishOptions{
+		subject:  "NOSTREAM.subj",
+		interval: func() time.Duration { return time.Millisecond },
+	}, discardLogger())
 	if err == nil {
 		t.Fatal("expected publish error, got nil")
 	}
@@ -200,8 +204,10 @@ func TestPublishSubjectOverrideOnFreshServer(t *testing.T) {
 
 	errCh := make(chan error, 1)
 	go func() {
-		errCh <- publishLoop(ctx, js, subject, discardLogger(),
-			func() time.Duration { return 10 * time.Millisecond })
+		errCh <- publishLoop(ctx, js, publishOptions{
+			subject:  subject,
+			interval: func() time.Duration { return 10 * time.Millisecond },
+		}, discardLogger())
 	}()
 
 	deadline := time.Now().Add(5 * time.Second)
@@ -244,7 +250,7 @@ func TestConsumeSubjectOverrideOnFreshServer(t *testing.T) {
 	lines := make(chan string, 10)
 	errCh := make(chan error, 1)
 	go func() {
-		errCh <- consumeLoop(ctx, js, "TEST_STREAM", subject, lineWriter{lines}, discardLogger())
+		errCh <- consumeLoop(ctx, js, consumeOptions{stream: "TEST_STREAM", subject: subject}, lineWriter{lines}, discardLogger())
 	}()
 
 	if _, err := js.Publish(ctx, "custom.events", []byte("hello override")); err != nil {

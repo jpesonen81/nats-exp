@@ -88,8 +88,10 @@ func TestPublishLoopCancellationDuringPublish(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	errCh := make(chan error, 1)
 	go func() {
-		errCh <- publishLoop(ctx, fake, "TEST_STREAM.subj", discardLogger(),
-			func() time.Duration { return 0 })
+		errCh <- publishLoop(ctx, fake, publishOptions{
+			subject:  "TEST_STREAM.subj",
+			interval: func() time.Duration { return 0 },
+		}, discardLogger())
 	}()
 
 	<-started // publish is in flight
@@ -120,8 +122,10 @@ func TestPublishLoopPreservesUnrelatedErrorDuringShutdown(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	errCh := make(chan error, 1)
 	go func() {
-		errCh <- publishLoop(ctx, fake, "TEST_STREAM.subj", discardLogger(),
-			func() time.Duration { return 0 })
+		errCh <- publishLoop(ctx, fake, publishOptions{
+			subject:  "TEST_STREAM.subj",
+			interval: func() time.Duration { return 0 },
+		}, discardLogger())
 	}()
 
 	<-started
@@ -192,7 +196,7 @@ func TestConsumeLoopCancellationDuringConsumerCreate(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	errCh := make(chan error, 1)
 	go func() {
-		errCh <- consumeLoop(ctx, fake, "TEST_STREAM", "TEST_STREAM.*", io.Discard, discardLogger())
+		errCh <- consumeLoop(ctx, fake, consumeOptions{stream: "TEST_STREAM", subject: "TEST_STREAM.*"}, io.Discard, discardLogger())
 	}()
 
 	<-started // consumer creation is in flight
