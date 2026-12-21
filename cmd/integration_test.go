@@ -160,3 +160,138 @@ func TestPublishLoopReturnsPublishError(t *testing.T) {
 		t.Errorf("error should mention subject, got: %v", err)
 	}
 }
+
+func streamSubjectsOf(t *testing.T, ctx context.Context, js jetstream.JetStream, name string) []string {
+	t.Helper()
+	stream, err := js.Stream(ctx, name)
+	if err != nil {
+		t.Fatalf("fetch stream %q: %v", name, err)
+	}
+	info, err := stream.Info(ctx)
+	if err != nil {
+		t.Fatalf("stream %q info: %v", name, err)
+	}
+	return info.Config.Subjects
+}
+
+func containsSubject(subjects []string, subject string) bool {
+	for _, s := range subjects {
+		if s == subject {
+			return true
+		}
+	}
+	return false
+}
+
+// An override outside <stream>.* must work on a fresh server:
+// provisioning adds it to the stream subjects before publishing.
+func TestPublishSubjectOverrideOnFreshServer(t *testing.T) {
+	js := startTestServer(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	subject := publishedSubject("TEST_STREAM", "custom.events")
+	if err := ensureStreamWithSubject(ctx, js, "TEST_STREAM", subject); err != nil {
+		t.Fatalf("ensure stream for override subject: %v", err)
+	}
+	if subjects := streamSubjectsOf(t, ctx, js, "TEST_STREAM"); !containsSubject(subjects, "custom.events") {
+		t.Fatalf("stream subjects %v do not include override %q", subjects, "custom.events")
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- publishLoop(ctx, js, subject, discardLogger(),
+			func() time.Duration { return 10 * time.Millisecond })
+	}()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		stream, err := js.Stream(ctx, "TEST_STREAM")
+		if err == nil {
+			if info, err := stream.Info(ctx); err == nil && info.State.Msgs > 0 {
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for messages on override subject")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	cancel()
+	select {
+	case err := <-errCh:
+		if err != nil {
+			t.Errorf("publishLoop returned error on cancel: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("publishLoop did not stop after cancel")
+	}
+}
+
+// Same for consume: an override outside <stream>.* on a fresh server
+// must receive messages published to that subject.
+func TestConsumeSubjectOverrideOnFreshServer(t *testing.T) {
+	js := startTestServer(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	subject := subscribedSubject("TEST_STREAM", "custom.events")
+	if err := ensureStreamWithSubject(ctx, js, "TEST_STREAM", subject); err != nil {
+		t.Fatalf("ensure stream for override subject: %v", err)
+	}
+
+	lines := make(chan string, 10)
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- consumeLoop(ctx, js, "TEST_STREAM", subject, lineWriter{lines}, discardLogger())
+	}()
+
+	if _, err := js.Publish(ctx, "custom.events", []byte("hello override")); err != nil {
+		t.Fatalf("publish to override subject: %v", err)
+	}
+
+	select {
+	case got := <-lines:
+		if !strings.Contains(got, "hello override") || !strings.Contains(got, "custom.events") {
+			t.Errorf("unexpected line: %q", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for message on override subject")
+	}
+
+	cancel()
+	select {
+	case err := <-errCh:
+		if err != nil {
+			t.Errorf("consumeLoop returned error on cancel: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("consumeLoop did not stop after cancel")
+	}
+}
+
+// If the stream already exists without the override subject,
+// provisioning updates it to add the missing subject.
+func TestEnsureStreamAddsOverrideSubjectToExistingStream(t *testing.T) {
+	js := startTestServer(t)
+	ctx := context.Background()
+
+	if err := ensureStream(ctx, js, "TEST_STREAM"); err != nil {
+		t.Fatalf("ensure default stream: %v", err)
+	}
+	if subjects := streamSubjectsOf(t, ctx, js, "TEST_STREAM"); containsSubject(subjects, "custom.events") {
+		t.Fatalf("precondition: default stream unexpectedly binds custom.events: %v", subjects)
+	}
+
+	if err := ensureStreamWithSubject(ctx, js, "TEST_STREAM", "custom.events"); err != nil {
+		t.Fatalf("ensure stream with override subject: %v", err)
+	}
+	if subjects := streamSubjectsOf(t, ctx, js, "TEST_STREAM"); !containsSubject(subjects, "custom.events") {
+		t.Fatalf("updated stream subjects %v do not include override %q", subjects, "custom.events")
+	}
+
+	if _, err := js.Publish(ctx, "custom.events", []byte("after update")); err != nil {
+		t.Fatalf("publish to override subject after update: %v", err)
+	}
+}

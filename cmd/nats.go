@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -60,20 +61,116 @@ func drainConn(nc *nats.Conn) {
 	}
 }
 
-// ensureStream creates the stream if it does not already exist.
+// ensureStream creates the stream if it does not already exist,
+// binding the default "<name>.*" subject.
 func ensureStream(ctx context.Context, js jetstream.JetStream, name string) error {
-	if _, err := js.Stream(ctx, name); err == nil {
-		return nil
-	}
-	if _, err := js.CreateStream(ctx, jetstream.StreamConfig{
-		Name:     name,
-		Subjects: []string{name + ".*"},
-	}); err != nil {
-		// Another process may have created the stream concurrently.
-		if _, serr := js.Stream(ctx, name); serr == nil {
+	return ensureStreamWithSubject(ctx, js, name, name+".*")
+}
+
+// ensureStreamWithSubject creates the stream if needed and ensures
+// its subjects support the requested subject (which may lie outside
+// "<name>.*", e.g. a --subject override). An existing stream missing
+// a needed subject is updated to add it.
+func ensureStreamWithSubject(ctx context.Context, js jetstream.JetStream, name, subject string) error {
+	desired := desiredStreamSubjects(name, subject)
+
+	stream, err := js.Stream(ctx, name)
+	if err != nil {
+		if _, cerr := js.CreateStream(ctx, jetstream.StreamConfig{
+			Name:     name,
+			Subjects: desired,
+		}); cerr != nil {
+			// Another process may have created the stream concurrently;
+			// retry the lookup and validate its subjects below.
+			stream, err = js.Stream(ctx, name)
+			if err != nil {
+				return fmt.Errorf("create stream %q: %w", name, cerr)
+			}
+		} else {
 			return nil
 		}
-		return fmt.Errorf("create stream %q: %w", name, err)
+	}
+
+	info, err := stream.Info(ctx)
+	if err != nil {
+		return fmt.Errorf("fetch stream %q info: %w", name, err)
+	}
+	missing := missingStreamSubjects(desired, info.Config.Subjects)
+	if len(missing) == 0 {
+		return nil
+	}
+	cfg := info.Config
+	cfg.Subjects = append(append([]string{}, info.Config.Subjects...), missing...)
+	if _, err := js.UpdateStream(ctx, cfg); err != nil {
+		return fmt.Errorf("update stream %q subjects %v: %w", name, missing, err)
 	}
 	return nil
+}
+
+// desiredStreamSubjects returns the subjects a stream should bind to
+// support subject: always "<name>.*", plus the subject itself when it
+// falls outside that pattern (e.g. an override like "custom.events"
+// or a consume filter like "custom.*").
+func desiredStreamSubjects(name, subject string) []string {
+	subjects := []string{name + ".*"}
+	if subject != "" && !subjectCoveredByAny(subject, subjects) {
+		subjects = append(subjects, subject)
+	}
+	return subjects
+}
+
+// missingStreamSubjects returns the desired subjects not already
+// covered by any of the existing stream subjects.
+func missingStreamSubjects(desired, existing []string) []string {
+	var missing []string
+	for _, s := range desired {
+		if !subjectCoveredByAny(s, existing) {
+			missing = append(missing, s)
+		}
+	}
+	return missing
+}
+
+func subjectCoveredByAny(subject string, patterns []string) bool {
+	for _, p := range patterns {
+		if subjectCoveredBy(p, subject) {
+			return true
+		}
+	}
+	return false
+}
+
+// subjectCoveredBy reports whether every concrete subject matching
+// subject (which may itself be a pattern, e.g. a consume filter)
+// also matches the stream subject pattern.
+func subjectCoveredBy(pattern, subject string) bool {
+	if pattern == subject {
+		return true
+	}
+	p := strings.Split(pattern, ".")
+	s := strings.Split(subject, ".")
+	if p[len(p)-1] == ">" {
+		// ">" matches one or more tokens.
+		if len(s) < len(p) {
+			return false
+		}
+		for i := 0; i < len(p)-1; i++ {
+			if p[i] != "*" && p[i] != s[i] {
+				return false
+			}
+		}
+		return true
+	}
+	if len(p) != len(s) {
+		return false
+	}
+	for i := range p {
+		if s[i] == ">" {
+			return false // only a ">" pattern token can cover ">"
+		}
+		if p[i] != "*" && p[i] != s[i] {
+			return false
+		}
+	}
+	return true
 }

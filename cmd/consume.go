@@ -33,7 +33,7 @@ func subscribedSubject(stream, override string) string {
 func init() {
 	rootCmd.AddCommand(consumeCmd)
 	consumeCmd.Flags().StringVar(&consumeSubjectFlag, "subject", "",
-		"subject to subscribe to (default: <stream>.*)")
+		"subject to subscribe to (default: <stream>.*; added to the stream's subjects if outside <stream>.*)")
 }
 
 func runConsumeCmd(cmd *cobra.Command, args []string) error {
@@ -46,13 +46,15 @@ func runConsumeCmd(cmd *cobra.Command, args []string) error {
 	}
 	defer drainConn(nc)
 
-	// Ensure the stream exists so consume can start before publish.
-	if err := ensureStream(ctx, js, streamName); err != nil {
+	subject := subscribedSubject(streamName, consumeSubjectFlag)
+
+	// Ensure the stream exists (supporting the requested subject) so
+	// consume can start before publish.
+	if err := ensureStreamWithSubject(ctx, js, streamName, subject); err != nil {
 		return shutdownResult(ctx, err)
 	}
 
-	return shutdownResult(ctx, consumeLoop(ctx, js, streamName,
-		subscribedSubject(streamName, consumeSubjectFlag),
+	return shutdownResult(ctx, consumeLoop(ctx, js, streamName, subject,
 		cmd.OutOrStdout(), log.Default()))
 }
 

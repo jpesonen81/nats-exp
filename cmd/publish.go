@@ -34,7 +34,7 @@ func publishedSubject(stream, override string) string {
 func init() {
 	rootCmd.AddCommand(publishCmd)
 	publishCmd.Flags().StringVar(&publishSubjectFlag, "subject", "",
-		"subject to publish to (default: <stream>.subj)")
+		"subject to publish to (default: <stream>.subj; added to the stream's subjects if outside <stream>.*)")
 }
 
 func runPublishCmd(cmd *cobra.Command, args []string) error {
@@ -48,11 +48,12 @@ func runPublishCmd(cmd *cobra.Command, args []string) error {
 	defer drainConn(nc)
 	log.Println("Connected to NATS")
 
-	if err := ensureStream(ctx, js, streamName); err != nil {
+	subject := publishedSubject(streamName, publishSubjectFlag)
+	if err := ensureStreamWithSubject(ctx, js, streamName, subject); err != nil {
 		return shutdownResult(ctx, err)
 	}
 
-	return shutdownResult(ctx, publishLoop(ctx, js, publishedSubject(streamName, publishSubjectFlag), log.Default(), randomInterval))
+	return shutdownResult(ctx, publishLoop(ctx, js, subject, log.Default(), randomInterval))
 }
 
 // randomInterval returns a random delay of 1-5 seconds.

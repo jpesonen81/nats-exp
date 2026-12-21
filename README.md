@@ -49,6 +49,8 @@ Connection and stream settings are configurable:
 | `--subject` (`publish` only) | Subject to publish to | `<stream>.subj` |
 | `--subject` (`consume` only) | Subject to subscribe to | `<stream>.*` |
 
+An override outside `<stream>.*` is added to the stream's subjects automatically when the stream is provisioned (an existing stream is updated if needed), so overrides work on a fresh server.
+
 For example: `NATS_URL=nats://localhost:4222 nats-exp --stream MY_STREAM publish`, or `nats-exp --server nats://user:pass@host:4222 consume`.
 
 The Compose server above runs without authentication, so no credentials are needed by default; pass them in `--server`/`NATS_URL` if you enable auth on your server.
