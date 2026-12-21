@@ -85,12 +85,19 @@ func runSwarmCmd(cmd *cobra.Command, args []string) error {
 			managePubPool(ctx, nc, js, streams, cfg, rng, stats)
 		}(cfg)
 	}
+	for _, cfg := range plan.Subscribers {
+		wg.Add(1)
+		go func(cfg subPoolConfig) {
+			defer wg.Done()
+			manageSubPool(ctx, js, streams, cfg, rng, stats)
+		}(cfg)
+	}
 	wg.Wait()
 
 	snap := stats.snapshot()
 	fmt.Fprintf(cmd.OutOrStdout(),
-		"Simulation complete: streams=%d jsPubOK=%d jsPubErr=%d corePubOK=%d corePubErr=%d\n",
-		snap.StreamsProvisioned, snap.JSPubOK, snap.JSPubErr, snap.CorePubOK, snap.CorePubErr)
+		"Simulation complete: streams=%d streamErr=%d jsPubOK=%d jsPubErr=%d corePubOK=%d corePubErr=%d subAck=%d subNak=%d subAckErr=%d\n",
+		snap.StreamsProvisioned, snap.StreamErrors, snap.JSPubOK, snap.JSPubErr, snap.CorePubOK, snap.CorePubErr, snap.SubAck, snap.SubNak, snap.SubAckErr)
 	return nil
 }
 

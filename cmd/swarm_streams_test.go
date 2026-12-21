@@ -61,6 +61,42 @@ func TestPublishSubjectDerivation(t *testing.T) {
 	}
 }
 
+func TestProvisionStreamsAdoptsExistingStream(t *testing.T) {
+	js := startTestServer(t)
+	ctx := context.Background()
+	stats := &swarmStats{}
+
+	gen := testStreamGen()
+	gen.Retentions = []string{"workqueue"}
+	gen.MaxAgeMin, gen.MaxAgeMax = time.Minute, time.Minute
+	if _, err := provisionStreams(ctx, js, gen, newSwarmRNG(1).NewRand(), stats); err != nil {
+		t.Fatalf("first provision: %v", err)
+	}
+
+	// Second run with a different retention: the server may
+	// reject the update, but the existing streams satisfy the
+	// subjects, so provisioning adopts them instead of failing.
+	gen.Retentions = []string{"limits"}
+	specs, err := provisionStreams(ctx, js, gen, newSwarmRNG(2).NewRand(), stats)
+	if err != nil {
+		t.Fatalf("second provision: %v", err)
+	}
+	if len(specs) != 3 {
+		t.Fatalf("adopted %d specs, want 3", len(specs))
+	}
+	stream, err := js.Stream(ctx, "SW_01")
+	if err != nil {
+		t.Fatalf("fetch stream: %v", err)
+	}
+	info, err := stream.Info(ctx)
+	if err != nil {
+		t.Fatalf("info: %v", err)
+	}
+	if info.Config.Retention != jetstream.WorkQueuePolicy {
+		t.Errorf("existing retention changed to %v, want original workqueue kept", info.Config.Retention)
+	}
+}
+
 func TestProvisionStreams(t *testing.T) {
 	js := startTestServer(t)
 	ctx := context.Background()

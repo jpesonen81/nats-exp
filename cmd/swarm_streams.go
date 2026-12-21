@@ -90,6 +90,17 @@ func provisionStreams(ctx context.Context, js jetstream.JetStream, gen streamGen
 	var ok []streamSpec
 	for _, spec := range generateStreamSpecs(gen, rng) {
 		if err := provisionStream(ctx, js, spec); err != nil {
+			// A pre-existing stream from an earlier run may
+			// reject updates (e.g. retention changes). Adopt
+			// it when its subjects already satisfy the spec.
+			if existing, ferr := js.Stream(ctx, spec.Name); ferr == nil {
+				if info, ierr := existing.Info(ctx); ierr == nil && subjectCoveredByAny(spec.Subject, info.Config.Subjects) {
+					stats.logEvent(fmt.Sprintf("Adopting existing stream %s (update rejected: %v)", spec.Name, err))
+					ok = append(ok, spec)
+					stats.StreamsProvisioned.Add(1)
+					continue
+				}
+			}
 			stats.StreamErrors.Add(1)
 			stats.logEvent(fmt.Sprintf("ERR creating %s: %v", spec.Name, err))
 			continue
