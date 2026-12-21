@@ -1,0 +1,96 @@
+package cmd
+
+import (
+	"fmt"
+	"math/rand/v2"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/spf13/cobra"
+)
+
+// swarmCmd represents the swarm command
+var swarmCmd = &cobra.Command{
+	Use:   "swarm",
+	Short: "Run a randomized multi-stream JetStream swarm simulation",
+	Args:  cobra.NoArgs,
+	RunE:  runSwarmCmd,
+}
+
+var (
+	swarmPlanFile         string
+	swarmSeed             int64
+	swarmDurationOverride time.Duration
+	swarmAllowChaos       bool
+)
+
+func init() {
+	rootCmd.AddCommand(swarmCmd)
+	swarmCmd.Flags().StringVar(&swarmPlanFile, "plan", "swarm-plan.yaml", "path to swarm plan YAML file")
+	swarmCmd.Flags().Int64Var(&swarmSeed, "seed", 0, "RNG seed for reproducible runs (0 = random)")
+	swarmCmd.Flags().DurationVar(&swarmDurationOverride, "duration", 0, "override simulation.duration from the plan (e.g. 30s)")
+	swarmCmd.Flags().BoolVar(&swarmAllowChaos, "allow-chaos", false, "allow chaos reapers to delete/purge streams (destructive; plan probabilities also apply)")
+}
+
+func runSwarmCmd(cmd *cobra.Command, args []string) error {
+	if swarmDurationOverride < 0 {
+		return fmt.Errorf("--duration must be >= 0, got %s", swarmDurationOverride)
+	}
+	plan, err := loadSwarmPlan(swarmPlanFile)
+	if err != nil {
+		return err
+	}
+	if swarmDurationOverride > 0 {
+		plan.Duration = swarmDurationOverride
+	}
+
+	chaos := swarmAllowChaos && (plan.Streams.ChaosDeleteProb > 0 || plan.Streams.ChaosPurgeProb > 0)
+	fmt.Fprintf(cmd.OutOrStdout(),
+		"plan %q valid: %d streams, %d publisher pool(s), %d subscriber pool(s), duration %s, chaos %v\n",
+		plan.Name, plan.Streams.Count, len(plan.Publishers), len(plan.Subscribers), plan.Duration, chaos)
+
+	// Execution phases (provisioning, pools, chaos) are added by
+	// the following swarm phases; the parsed plan is validated
+	// before any connection is made.
+	return nil
+}
+
+// swarmServerURL resolves the effective server URL for a swarm run:
+// explicit --server flag wins, then $NATS_URL, then the plan's
+// nats_url, then the nats.go default.
+func swarmServerURL(planURL string) string {
+	if strings.TrimSpace(serverURL) != "" {
+		return serverURL
+	}
+	if v := strings.TrimSpace(os.Getenv("NATS_URL")); v != "" {
+		return v
+	}
+	if strings.TrimSpace(planURL) != "" {
+		return planURL
+	}
+	return nats.DefaultURL
+}
+
+// swarmRNG is a factory for per-goroutine *rand.Rand instances
+// seeded deterministically from a master PCG when --seed is set.
+type swarmRNG struct {
+	mu  sync.Mutex
+	pcg *rand.PCG
+}
+
+func newSwarmRNG(seed int64) *swarmRNG {
+	if seed == 0 {
+		seed = int64(rand.Uint64())
+	}
+	s := uint64(seed)
+	return &swarmRNG{pcg: rand.NewPCG(s, s^0x9e3779b97f4a7c15)}
+}
+
+func (r *swarmRNG) NewRand() *rand.Rand {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return rand.New(rand.NewPCG(r.pcg.Uint64(), r.pcg.Uint64()))
+}

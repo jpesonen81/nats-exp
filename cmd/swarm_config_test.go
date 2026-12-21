@@ -1,0 +1,220 @@
+package cmd
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+const validSwarmPlan = `
+simulation:
+  name: "test"
+  duration: "30s"
+stream_generator:
+  count: 3
+  name_prefix: "SW_"
+  subject_template: "sw.%02d.events.>"
+  retentions: ["limits"]
+  max_age:
+    min: "1s"
+    max: "1m"
+  chaos_delete_prob: 0.1
+  chaos_purge_prob: 0.1
+publishers:
+  - role: "PUB"
+    target_pool_size: 1
+    spawn_interval: "100ms"
+    ttl:
+      min: "1s"
+      max: "2s"
+    publish:
+      interval: "10ms"
+      sector_range: [1, 3]
+      event_types: ["temp"]
+      rogue_core_prob: 0
+subscribers:
+  - role: "SUB"
+    target_pool_size: 1
+    spawn_interval: "100ms"
+    ttl:
+      min: "1s"
+      max: "2s"
+    consume:
+      streams_per_worker:
+        min: 1
+        max: 2
+      sector_range: [1, 3]
+      work_duration:
+        min: "1ms"
+        max: "10ms"
+      failure_probability: 0.1
+`
+
+func writeSwarmPlan(t *testing.T, content string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "plan.yaml")
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatalf("write plan: %v", err)
+	}
+	return path
+}
+
+func TestLoadSwarmPlanValid(t *testing.T) {
+	plan, err := loadSwarmPlan(writeSwarmPlan(t, validSwarmPlan))
+	if err != nil {
+		t.Fatalf("load valid plan: %v", err)
+	}
+	if plan.Duration != 30*time.Second || plan.Streams.Count != 3 {
+		t.Errorf("got duration=%v count=%d, want 30s/3", plan.Duration, plan.Streams.Count)
+	}
+	if plan.Streams.MaxAgeMin != time.Second || plan.Streams.MaxAgeMax != time.Minute {
+		t.Errorf("max_age got %v..%v, want 1s..1m", plan.Streams.MaxAgeMin, plan.Streams.MaxAgeMax)
+	}
+	if len(plan.Publishers) != 1 || plan.Publishers[0].PublishInterval != 10*time.Millisecond || plan.Publishers[0].SectorMax != 3 {
+		t.Errorf("publisher pool normalized incorrectly: %+v", plan.Publishers)
+	}
+	if len(plan.Subscribers) != 1 || plan.Subscribers[0].StreamsPerWorkerMax != 2 {
+		t.Errorf("subscriber pool normalized incorrectly: %+v", plan.Subscribers)
+	}
+}
+
+func TestLoadSwarmPlanDefaultsDuration(t *testing.T) {
+	content := strings.Replace(validSwarmPlan, "  duration: \"30s\"\n", "", 1)
+	plan, err := loadSwarmPlan(writeSwarmPlan(t, content))
+	if err != nil {
+		t.Fatalf("load plan without duration: %v", err)
+	}
+	if plan.Duration != 5*time.Minute {
+		t.Errorf("default duration got %v, want 5m", plan.Duration)
+	}
+}
+
+func TestLoadSwarmPlanInvalid(t *testing.T) {
+	tests := []struct {
+		name   string
+		mutate func(string) string
+		want   string
+	}{
+		{"unknown field", func(s string) string {
+			return strings.Replace(s, "simulation:\n", "simulation:\n  bogus: 1\n", 1)
+		}, "bogus"},
+		{"zero count", func(s string) string {
+			return strings.Replace(s, "count: 3", "count: 0", 1)
+		}, "count"},
+		{"bad duration", func(s string) string {
+			return strings.Replace(s, `duration: "30s"`, `duration: "bogus"`, 1)
+		}, "duration"},
+		{"chaos probs sum over 1", func(s string) string {
+			s = strings.Replace(s, "chaos_delete_prob: 0.1", "chaos_delete_prob: 0.8", 1)
+			return strings.Replace(s, "chaos_purge_prob: 0.1", "chaos_purge_prob: 0.8", 1)
+		}, "chaos"},
+		{"sector beyond streams", func(s string) string {
+			return strings.Replace(s, "sector_range: [1, 3]", "sector_range: [1, 9]", 1)
+		}, "sector_range"},
+		{"empty retentions", func(s string) string {
+			return strings.Replace(s, `retentions: ["limits"]`, `retentions: []`, 1)
+		}, "retentions"},
+		{"template without verb", func(s string) string {
+			return strings.Replace(s, `subject_template: "sw.%02d.events.>"`, `subject_template: "sw.events.>"`, 1)
+		}, "subject_template"},
+		{"template with two verbs", func(s string) string {
+			return strings.Replace(s, `subject_template: "sw.%02d.events.>"`, `subject_template: "sw.%d.%d.>"`, 1)
+		}, "exactly one"},
+		{"empty event types", func(s string) string {
+			return strings.Replace(s, `event_types: ["temp"]`, `event_types: []`, 1)
+		}, "event_types"},
+		{"invalid spawn interval", func(s string) string {
+			return strings.Replace(s, `spawn_interval: "100ms"`, `spawn_interval: "bogus"`, 1)
+		}, "spawn_interval"},
+		{"zero spawn interval", func(s string) string {
+			return strings.Replace(s, `spawn_interval: "100ms"`, `spawn_interval: "0s"`, 1)
+		}, "spawn_interval"},
+		{"streams per worker exceeds count", func(s string) string {
+			return strings.Replace(s, "        max: 2\n      sector_range:", "        max: 9\n      sector_range:", 1)
+		}, "streams_per_worker"},
+		{"wildcard event type", func(s string) string {
+			return strings.Replace(s, `event_types: ["temp"]`, `event_types: ["foo.*"]`, 1)
+		}, "event_types"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			content := tc.mutate(validSwarmPlan)
+			if content == validSwarmPlan {
+				t.Fatalf("mutation for %q did not change the plan", tc.name)
+			}
+			_, err := loadSwarmPlan(writeSwarmPlan(t, content))
+			if err == nil {
+				t.Fatalf("expected error containing %q, got nil", tc.want)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("error %q does not contain %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestLoadSwarmPlanNoPools(t *testing.T) {
+	content := `
+simulation:
+  duration: "30s"
+stream_generator:
+  count: 2
+  name_prefix: "SW_"
+  subject_template: "sw.%02d.events.>"
+  retentions: ["limits"]
+`
+	_, err := loadSwarmPlan(writeSwarmPlan(t, content))
+	if err == nil || !strings.Contains(err.Error(), "at least one") {
+		t.Errorf("got %v, want at-least-one-pool error", err)
+	}
+}
+
+func TestSwarmServerURLPrecedence(t *testing.T) {
+	defer func(s string) { serverURL = s }(serverURL)
+
+	t.Setenv("NATS_URL", "nats://envhost:4222")
+	serverURL = "nats://flaghost:4222"
+	if got := swarmServerURL("nats://planhost:4222"); got != "nats://flaghost:4222" {
+		t.Errorf("flag wins: got %q", got)
+	}
+	serverURL = ""
+	if got := swarmServerURL("nats://planhost:4222"); got != "nats://envhost:4222" {
+		t.Errorf("env wins over plan: got %q", got)
+	}
+	t.Setenv("NATS_URL", "")
+	if got := swarmServerURL("nats://planhost:4222"); got != "nats://planhost:4222" {
+		t.Errorf("plan fallback: got %q", got)
+	}
+	if got := swarmServerURL(""); got == "" {
+		t.Error("expected nats.go default URL, got empty")
+	}
+}
+
+func TestSwarmRNGDeterministic(t *testing.T) {
+	a := newSwarmRNG(42).NewRand()
+	b := newSwarmRNG(42).NewRand()
+	for i := 0; i < 3; i++ {
+		if x, y := a.Uint64(), b.Uint64(); x != y {
+			t.Fatalf("same seed diverged at step %d: %v != %v", i, x, y)
+		}
+	}
+	c := newSwarmRNG(43).NewRand()
+	if c.Uint64() == newSwarmRNG(42).NewRand().Uint64() {
+		t.Error("different seeds produced identical first value")
+	}
+}
+
+func TestRandomHelpersBounds(t *testing.T) {
+	rng := newSwarmRNG(7).NewRand()
+	for i := 0; i < 100; i++ {
+		if got := randomDuration(rng, 10*time.Millisecond, 20*time.Millisecond); got < 10*time.Millisecond || got >= 20*time.Millisecond {
+			t.Fatalf("randomDuration out of bounds: %v", got)
+		}
+		if got := randomInt(rng, 2, 5); got < 2 || got > 5 {
+			t.Fatalf("randomInt out of bounds: %d", got)
+		}
+	}
+}
