@@ -18,26 +18,40 @@ var consumeCmd = &cobra.Command{
 	RunE:  runConsumeCmd,
 }
 
+// consumeSubjectFlag backs the --subject flag of the consume command.
+var consumeSubjectFlag string
+
+// subscribedSubject resolves the subscription subject: the explicit
+// override when given, otherwise "<stream>.*".
+func subscribedSubject(stream, override string) string {
+	if override != "" {
+		return override
+	}
+	return stream + ".*"
+}
+
 func init() {
 	rootCmd.AddCommand(consumeCmd)
+	consumeCmd.Flags().StringVar(&consumeSubjectFlag, "subject", "",
+		"subject to subscribe to (default: <stream>.*)")
 }
 
 func runConsumeCmd(cmd *cobra.Command, args []string) error {
 	ctx, stop := signalContext(cmd.Context())
 	defer stop()
 
-	nc, js, err := connectJetStream(defaultServerURL)
+	nc, js, err := connectJetStream(serverURL)
 	if err != nil {
 		return err
 	}
 	defer drainConn(nc)
 
 	// Ensure the stream exists so consume can start before publish.
-	if err := ensureStream(js, defaultStreamName); err != nil {
+	if err := ensureStream(js, streamName); err != nil {
 		return err
 	}
 
-	return consumeLoop(ctx, js, defaultStreamName+".*", cmd.OutOrStdout(), log.Default())
+	return consumeLoop(ctx, js, subscribedSubject(streamName, consumeSubjectFlag), cmd.OutOrStdout(), log.Default())
 }
 
 // consumeLoop subscribes to subject and prints received messages

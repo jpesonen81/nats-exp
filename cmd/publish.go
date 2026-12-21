@@ -19,26 +19,40 @@ var publishCmd = &cobra.Command{
 	RunE:  runPublishCmd,
 }
 
+// publishSubjectFlag backs the --subject flag of the publish command.
+var publishSubjectFlag string
+
+// publishedSubject resolves the subject to publish to: the explicit
+// override when given, otherwise "<stream>.subj".
+func publishedSubject(stream, override string) string {
+	if override != "" {
+		return override
+	}
+	return stream + ".subj"
+}
+
 func init() {
 	rootCmd.AddCommand(publishCmd)
+	publishCmd.Flags().StringVar(&publishSubjectFlag, "subject", "",
+		"subject to publish to (default: <stream>.subj)")
 }
 
 func runPublishCmd(cmd *cobra.Command, args []string) error {
 	ctx, stop := signalContext(cmd.Context())
 	defer stop()
 
-	nc, js, err := connectJetStream(defaultServerURL)
+	nc, js, err := connectJetStream(serverURL)
 	if err != nil {
 		return err
 	}
 	defer drainConn(nc)
 	log.Println("Connected to NATS")
 
-	if err := ensureStream(js, defaultStreamName); err != nil {
+	if err := ensureStream(js, streamName); err != nil {
 		return err
 	}
 
-	return publishLoop(ctx, js, defaultStreamName+".subj", log.Default(), randomInterval)
+	return publishLoop(ctx, js, publishedSubject(streamName, publishSubjectFlag), log.Default(), randomInterval)
 }
 
 // randomInterval returns a random delay of 1-5 seconds.

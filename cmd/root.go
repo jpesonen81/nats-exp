@@ -1,18 +1,25 @@
-/*
-Copyright © 2022 NAME HERE <EMAIL ADDRESS>
-*/
 package cmd
 
 import (
 	"os"
+	"strings"
 
+	"github.com/nats-io/nats.go"
 	"github.com/spf13/cobra"
+)
+
+// serverURL and streamName back the persistent --server/--stream flags.
+var (
+	serverURL  string
+	streamName string
 )
 
 // rootCmd represents the base command when called without any subcommands
 var rootCmd = &cobra.Command{
 	Use:   "nats-exp",
 	Short: "NATS testing grounds",
+	// Runtime errors (e.g. connection failures) should not dump usage.
+	SilenceUsage: true,
 }
 
 // Execute adds all child commands to the root command and sets flags appropriately.
@@ -24,14 +31,18 @@ func Execute() {
 	}
 }
 
+// defaultServerURL returns the NATS_URL environment variable when set,
+// otherwise the nats.go default (nats://localhost:4222).
+func defaultServerURL() string {
+	if v := strings.TrimSpace(os.Getenv("NATS_URL")); v != "" {
+		return v
+	}
+	return nats.DefaultURL
+}
+
 func init() {
-	// Here you will define your flags and configuration settings.
-	// Cobra supports persistent flags, which, if defined here,
-	// will be global for your application.
-
-	// rootCmd.PersistentFlags().StringVar(&cfgFile, "config", "", "config file (default is $HOME/.nats-exp.yaml)")
-
-	// Cobra also supports local flags, which will only run
-	// when this action is called directly.
-	rootCmd.Flags().BoolP("toggle", "t", false, "Help message for toggle")
+	rootCmd.PersistentFlags().StringVar(&serverURL, "server", defaultServerURL(),
+		"NATS server URL (env: NATS_URL)")
+	rootCmd.PersistentFlags().StringVar(&streamName, "stream", defaultStreamName,
+		"JetStream stream name")
 }

@@ -12,10 +12,7 @@ import (
 	"github.com/nats-io/nats.go"
 )
 
-// defaultServerURL is the temporary hard-coded endpoint used until
-// the --server flag / NATS_URL env var lands in phase 2.
-const defaultServerURL = "nats://foo:bar@127.0.0.1:4222"
-
+// defaultStreamName is used when --stream is not given.
 const defaultStreamName = "TEST_STREAM"
 
 // signalContext returns a context cancelled on SIGINT/SIGTERM.
