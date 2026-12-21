@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"math/rand/v2"
 	"os"
@@ -52,9 +53,29 @@ func runSwarmCmd(cmd *cobra.Command, args []string) error {
 		"plan %q valid: %d streams, %d publisher pool(s), %d subscriber pool(s), duration %s, chaos %v\n",
 		plan.Name, plan.Streams.Count, len(plan.Publishers), len(plan.Subscribers), plan.Duration, chaos)
 
-	// Execution phases (provisioning, pools, chaos) are added by
-	// the following swarm phases; the parsed plan is validated
-	// before any connection is made.
+	if (plan.Streams.ChaosDeleteProb > 0 || plan.Streams.ChaosPurgeProb > 0) && !swarmAllowChaos {
+		fmt.Fprintln(cmd.ErrOrStderr(), "warning: chaos probabilities are set but --allow-chaos was not passed; chaos reapers disabled")
+	}
+
+	ctx, stop := signalContext(cmd.Context())
+	defer stop()
+	ctx, cancel := context.WithTimeout(ctx, plan.Duration)
+	defer cancel()
+
+	nc, js, err := connectJetStream(ctx, swarmServerURL(plan.NatsURL))
+	if err != nil {
+		return shutdownResult(ctx, err)
+	}
+	defer drainConn(nc)
+
+	stats := &swarmStats{}
+	rng := newSwarmRNG(swarmSeed)
+	streams, err := provisionStreams(ctx, js, plan.Streams, rng.NewRand(), stats)
+	if err != nil {
+		return shutdownResult(ctx, err)
+	}
+	stats.logEvent("Booting swarm simulation...")
+	fmt.Fprintf(cmd.OutOrStdout(), "Provisioned %d stream(s); pools/chaos start in later phases\n", len(streams))
 	return nil
 }
 
