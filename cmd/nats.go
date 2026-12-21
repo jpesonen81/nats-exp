@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/url"
 	"os"
 	"os/signal"
 	"strings"
@@ -44,7 +45,7 @@ func connectJetStream(url string) (*nats.Conn, jetstream.JetStream, error) {
 		nats.DrainTimeout(10*time.Second),
 	)
 	if err != nil {
-		return nil, nil, fmt.Errorf("connect to NATS at %s: %w", url, err)
+		return nil, nil, fmt.Errorf("connect to NATS at %s: %w", redactedServerURL(url), err)
 	}
 	js, err := jetstream.New(nc)
 	if err != nil {
@@ -52,6 +53,44 @@ func connectJetStream(url string) (*nats.Conn, jetstream.JetStream, error) {
 		return nil, nil, fmt.Errorf("create JetStream client: %w", err)
 	}
 	return nc, js, nil
+}
+
+// redactedServerURL returns raw unchanged except that any userinfo
+// (credentials) is stripped from each comma-separated server URL, so
+// connection errors never expose credentials from --server/NATS_URL
+// while still identifying the target host.
+func redactedServerURL(raw string) string {
+	parts := strings.Split(raw, ",")
+	for i, p := range parts {
+		p = strings.TrimSpace(p)
+		if u, err := url.Parse(p); err == nil && u.User != nil {
+			u.User = nil
+			parts[i] = u.String()
+		} else if strings.Contains(p, "@") {
+			// Unparseable or scheme-less URL that still carries
+			// userinfo: strip it textually rather than echo it.
+			parts[i] = stripUserinfo(p)
+		} else {
+			parts[i] = p
+		}
+	}
+	return strings.Join(parts, ",")
+}
+
+// stripUserinfo removes the "user[:password]@" authority prefix.
+func stripUserinfo(s string) string {
+	prefix, rest := "", s
+	if idx := strings.Index(rest, "://"); idx >= 0 {
+		prefix, rest = rest[:idx+3], rest[idx+3:]
+	}
+	authority, tail := rest, ""
+	if idx := strings.Index(rest, "/"); idx >= 0 {
+		authority, tail = rest[:idx], rest[idx:]
+	}
+	if at := strings.LastIndex(authority, "@"); at >= 0 {
+		authority = authority[at+1:]
+	}
+	return prefix + authority + tail
 }
 
 // drainConn gracefully drains the connection, logging any failure.

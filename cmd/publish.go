@@ -41,7 +41,7 @@ func runPublishCmd(cmd *cobra.Command, args []string) error {
 	ctx, stop := signalContext(cmd.Context())
 	defer stop()
 
-	nc, js, err := connectJetStream(serverURL)
+	nc, js, err := connectJetStream(resolvedServerURL())
 	if err != nil {
 		return err
 	}

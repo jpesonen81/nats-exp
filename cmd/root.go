@@ -40,9 +40,20 @@ func defaultServerURL() string {
 	return nats.DefaultURL
 }
 
+// resolvedServerURL returns the effective server URL: an explicit
+// --server flag wins, otherwise defaultServerURL() (env or nats.go
+// default). The flag's registered default is deliberately empty so
+// credentials from NATS_URL are never echoed in --help output.
+func resolvedServerURL() string {
+	if strings.TrimSpace(serverURL) != "" {
+		return serverURL
+	}
+	return defaultServerURL()
+}
+
 func init() {
-	rootCmd.PersistentFlags().StringVar(&serverURL, "server", defaultServerURL(),
-		"NATS server URL (env: NATS_URL)")
+	rootCmd.PersistentFlags().StringVar(&serverURL, "server", "",
+		"NATS server URL (env: NATS_URL; default: "+nats.DefaultURL+")")
 	rootCmd.PersistentFlags().StringVar(&streamName, "stream", defaultStreamName,
 		"JetStream stream name")
 }
