@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/spf13/cobra"
 )
 
@@ -57,6 +58,7 @@ func TestRunSwarmCmdEndToEnd(t *testing.T) {
 			t.Errorf("output missing %q:\n%s", want, output)
 		}
 	}
+
 	if !regexp.MustCompile(`jsPubOK=[1-9][0-9]*`).MatchString(output) {
 		t.Errorf("expected successful JetStream publishes in summary:\n%s", output)
 	}
@@ -83,5 +85,36 @@ func TestRunSwarmCmdEndToEnd(t *testing.T) {
 	}
 	if totalMsgs == 0 {
 		t.Error("expected publishers to store at least one message")
+	}
+}
+
+func TestRunSwarmRejectsAdoptedStreamCapturingRogueTraffic(t *testing.T) {
+	js := startTestServer(t)
+	ctx := context.Background()
+	const streamSubject = "sw.01.events.>"
+	if _, err := js.CreateStream(ctx, jetstream.StreamConfig{
+		Name: "SW_01", Subjects: []string{streamSubject, "rogue.untracked.>"},
+		Retention: jetstream.LimitsPolicy, MaxAge: time.Minute,
+	}); err != nil {
+		t.Fatalf("create existing stream: %v", err)
+	}
+
+	plan := swarmPlan{
+		Streams: streamGeneratorConfig{
+			Count: 1, NamePrefix: "SW_", SubjectTemplate: "sw.%02d.events.>",
+			Retentions: []string{"limits"}, MaxAgeMin: time.Minute, MaxAgeMax: time.Minute,
+		},
+		Publishers: []pubPoolConfig{{
+			Role: "PUB", TargetPoolSize: 1, SpawnInterval: time.Millisecond,
+			TTLMin: time.Second, TTLMax: time.Second, PublishInterval: time.Millisecond,
+			SectorMin: 1, SectorMax: 1, EventTypes: []string{"temp"}, RogueCoreProb: 1,
+		}},
+	}
+	snap, err := runSwarm(ctx, js, plan, false, newSwarmRNG(1))
+	if err == nil || !strings.Contains(err.Error(), "rogue core subject") {
+		t.Fatalf("runSwarm error = %v, want rogue namespace conflict", err)
+	}
+	if snap.JSPubOK != 0 || snap.CorePubOK != 0 || snap.RogueCore != 0 {
+		t.Errorf("publishers ran before rogue namespace validation: %+v", snap)
 	}
 }

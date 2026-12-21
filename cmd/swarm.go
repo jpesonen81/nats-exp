@@ -89,6 +89,11 @@ func runSwarm(ctx context.Context, js jetstream.JetStream, plan swarmPlan, allow
 	if err != nil {
 		return stats.snapshot(), err
 	}
+	if hasRogueCorePublishers(plan.Publishers) {
+		if err := validateRogueSubjectIsolationForStreams(ctx, js, streams); err != nil {
+			return stats.snapshot(), fmt.Errorf("validate rogue core subject namespace: %w", err)
+		}
+	}
 	var consumers *swarmConsumerSet
 	if len(plan.Subscribers) > 0 {
 		consumers, err = newSwarmConsumerSet()

@@ -150,6 +150,10 @@ func TestLoadSwarmPlanInvalid(t *testing.T) {
 		{"wildcard event type", func(s string) string {
 			return strings.Replace(s, `event_types: ["temp"]`, `event_types: ["foo.*"]`, 1)
 		}, "event_types"},
+		{"stream template captures rogue namespace", func(s string) string {
+			s = strings.Replace(s, `subject_template: "sw.%02d.events.>"`, `subject_template: "rogue.untracked.%d"`, 1)
+			return strings.Replace(s, "rogue_core_prob: 0", "rogue_core_prob: 1", 1)
+		}, "rogue core subject"},
 	}
 
 	for _, tc := range tests {

@@ -81,6 +81,34 @@ func TestManagePubPoolRogueCore(t *testing.T) {
 	}
 }
 
+func TestPublishWorkerRogueTrafficUsesCoreDirectly(t *testing.T) {
+	js := startTestServer(t)
+	var jsCalls atomic.Int32
+	fake := &fakeJetStream{
+		conn: js.Conn(),
+		publishFn: func(context.Context, string, []byte) (*jetstream.PubAck, error) {
+			jsCalls.Add(1)
+			return nil, errors.New("JetStream publish should not be called for rogue traffic")
+		},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	stats := &swarmStats{}
+	cfg := pubPoolConfig{
+		PublishInterval: 10 * time.Millisecond,
+		RogueCoreProb:   1,
+	}
+	publishWorker(ctx, js.Conn(), fake, []streamSpec{{Subject: "sw.01.events.>"}}, cfg, "PUB-1", newSwarmRNG(2).NewRand(), time.Second, stats)
+
+	snap := stats.snapshot()
+	if jsCalls.Load() != 0 {
+		t.Errorf("rogue traffic attempted %d JetStream publishes", jsCalls.Load())
+	}
+	if snap.RogueCore == 0 || snap.CorePubOK != snap.RogueCore || snap.CorePubErr != 0 {
+		t.Errorf("unexpected rogue core counters: %+v", snap)
+	}
+}
+
 func TestPublishWorkerFallsBackToCoreAfterTransientJetStreamError(t *testing.T) {
 	js := startTestServer(t)
 	nc := js.Conn()

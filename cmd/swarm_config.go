@@ -122,6 +122,8 @@ type subPoolConfig struct {
 }
 
 const maxSwarmStreams = 1000
+const rogueSubjectPrefix = "rogue.untracked."
+const rogueSubjectCount = 999
 
 // loadSwarmPlan reads, strictly decodes, and validates a plan file.
 func loadSwarmPlan(path string) (swarmPlan, error) {
@@ -183,6 +185,31 @@ func checkProb(p float64, field string) error {
 		return fmt.Errorf("%s: probability must be in [0, 1], got %v", field, p)
 	}
 	return nil
+}
+
+func rogueCoreSubject(index int) string {
+	return fmt.Sprintf("%s%d", rogueSubjectPrefix, index)
+}
+
+func validateRogueSubjectIsolation(subjects []string) error {
+	for i := 0; i < rogueSubjectCount; i++ {
+		rogueSubject := rogueCoreSubject(i)
+		for _, pattern := range subjects {
+			if subjectCoveredBy(pattern, rogueSubject) {
+				return fmt.Errorf("stream subject %q captures rogue core subject %q", pattern, rogueSubject)
+			}
+		}
+	}
+	return nil
+}
+
+func hasRogueCorePublishers(publishers []pubPoolConfig) bool {
+	for _, publisher := range publishers {
+		if publisher.RogueCoreProb > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func streamNameFor(prefix string, idx int) string {
@@ -392,6 +419,14 @@ func normalizeSwarmPlan(y swarmPlanYAML) (swarmPlan, error) {
 			SectorMin: s.Consume.SectorRange[0], SectorMax: s.Consume.SectorRange[1],
 			WorkMin: workMin, WorkMax: workMax, FailureProb: s.Consume.FailureProb,
 		})
+	}
+
+	if hasRogueCorePublishers(plan.Publishers) {
+		for i := 1; i <= gen.Count; i++ {
+			if err := validateRogueSubjectIsolation([]string{streamSubjectFor(gen.SubjectTemplate, i)}); err != nil {
+				return swarmPlan{}, fmt.Errorf("stream_generator.subject_template (sector %d): %w", i, err)
+			}
+		}
 	}
 
 	return plan, nil

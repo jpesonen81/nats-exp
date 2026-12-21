@@ -148,3 +148,20 @@ func provisionStreams(ctx context.Context, js jetstream.JetStream, gen streamGen
 	}
 	return ok, nil
 }
+
+func validateRogueSubjectIsolationForStreams(ctx context.Context, js jetstream.JetStream, specs []streamSpec) error {
+	for _, spec := range specs {
+		stream, err := js.Stream(ctx, spec.Name)
+		if err != nil {
+			return fmt.Errorf("fetch stream %q for rogue subject validation: %w", spec.Name, err)
+		}
+		info, err := stream.Info(ctx)
+		if err != nil {
+			return fmt.Errorf("fetch stream %q info for rogue subject validation: %w", spec.Name, err)
+		}
+		if err := validateRogueSubjectIsolation(info.Config.Subjects); err != nil {
+			return fmt.Errorf("stream %q: %w", spec.Name, err)
+		}
+	}
+	return nil
+}

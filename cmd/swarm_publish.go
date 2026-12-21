@@ -86,19 +86,18 @@ func publishWorker(ctx context.Context, nc *nats.Conn, js jetstream.JetStream, c
 			seq++
 
 			// Rogue core traffic: publish somewhere no stream
-			// backs, falling back to a plain core publish.
+			// backs; this path intentionally bypasses JetStream.
 			if rng.Float64() < cfg.RogueCoreProb {
-				subj := fmt.Sprintf("rogue.untracked.%d", rng.IntN(999))
-				if _, err := js.Publish(wCtx, subj, []byte("rogue-ping")); err != nil {
-					if cerr := nc.Publish(subj, []byte("rogue-core-fallback")); cerr != nil {
-						stats.CorePubErr.Add(1)
-						stats.logEvent(fmt.Sprintf("PUB %s rogue core publish failed: %v", workerID, cerr))
-					} else {
-						stats.CorePubOK.Add(1)
-						stats.RogueCore.Add(1)
-					}
+				if wCtx.Err() != nil {
+					continue
+				}
+				subj := rogueCoreSubject(rng.IntN(rogueSubjectCount))
+				if err := nc.Publish(subj, []byte("rogue-ping")); err != nil {
+					stats.CorePubErr.Add(1)
+					stats.logEvent(fmt.Sprintf("PUB %s rogue core publish failed: %v", workerID, err))
 				} else {
-					stats.JSPubOK.Add(1)
+					stats.CorePubOK.Add(1)
+					stats.RogueCore.Add(1)
 				}
 				continue
 			}
