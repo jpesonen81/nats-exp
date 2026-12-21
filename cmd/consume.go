@@ -1,12 +1,9 @@
-/*
-Copyright © 2022 NAME HERE <EMAIL ADDRESS>
-
-*/
 package cmd
 
 import (
 	"context"
 	"fmt"
+	"io"
 	"log"
 
 	"github.com/nats-io/nats.go"
@@ -17,38 +14,50 @@ import (
 var consumeCmd = &cobra.Command{
 	Use:   "consume",
 	Short: "Test JetStream consuming",
-	Run: func(cmd *cobra.Command, args []string) {
-		// Connect to NATS
-		nc, _ := nats.Connect("nats://foo:bar@127.0.0.1:4222")
-
-		// Create JetStream Context
-		js, _ := nc.JetStream(nats.PublishAsyncMaxPending(256))
-
-		// Simple Async Ephemeral Consumer
-		_, err := js.Subscribe("TEST_STREAM.*", func(m *nats.Msg) {
-			fmt.Printf("Received a JetStream message: %s - %s\n", string(m.Data), m.Subject)
-			m.Ack()
-		})
-		if err != nil {
-			log.Fatal(err)
-		}
-
-		// Keep running indefinitely
-		ctx := context.Background()
-		<-ctx.Done()
-	},
+	Args:  cobra.NoArgs,
+	RunE:  runConsumeCmd,
 }
 
 func init() {
 	rootCmd.AddCommand(consumeCmd)
+}
 
-	// Here you will define your flags and configuration settings.
+func runConsumeCmd(cmd *cobra.Command, args []string) error {
+	ctx, stop := signalContext(cmd.Context())
+	defer stop()
 
-	// Cobra supports Persistent Flags which will work for this command
-	// and all subcommands, e.g.:
-	// consumeCmd.PersistentFlags().String("foo", "", "A help for foo")
+	nc, js, err := connectJetStream(defaultServerURL)
+	if err != nil {
+		return err
+	}
+	defer drainConn(nc)
 
-	// Cobra supports local flags which will only run when this command
-	// is called directly, e.g.:
-	// consumeCmd.Flags().BoolP("toggle", "t", false, "Help message for toggle")
+	// Ensure the stream exists so consume can start before publish.
+	if err := ensureStream(js, defaultStreamName); err != nil {
+		return err
+	}
+
+	return consumeLoop(ctx, js, defaultStreamName+".*", cmd.OutOrStdout(), log.Default())
+}
+
+// consumeLoop subscribes to subject and prints received messages
+// until ctx is cancelled, then unsubscribes.
+func consumeLoop(ctx context.Context, js nats.JetStreamContext, subject string, out io.Writer, logger *log.Logger) error {
+	sub, err := js.Subscribe(subject, func(m *nats.Msg) {
+		fmt.Fprintf(out, "Received a JetStream message: %s - %s\n", string(m.Data), m.Subject)
+		if err := m.Ack(); err != nil {
+			logger.Printf("ack message on %q: %v", m.Subject, err)
+		}
+	})
+	if err != nil {
+		return fmt.Errorf("subscribe to %q: %w", subject, err)
+	}
+	defer func() {
+		if err := sub.Unsubscribe(); err != nil {
+			logger.Printf("unsubscribe from %q: %v", subject, err)
+		}
+	}()
+
+	<-ctx.Done()
+	return nil
 }
