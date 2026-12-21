@@ -21,7 +21,7 @@ docker compose logs -f nats
 docker compose down
 ```
 
-JetStream is enabled, but the current Compose configuration does not mount persistent storage. Stream data may be lost when the server container is removed.
+JetStream is enabled with its store directory on the `nats-data` Docker volume, so stream data survives container restarts and `docker compose down`. Use `docker compose down -v` to also delete the volume and all stored messages.
 
 ## NATS CLI
 
@@ -31,15 +31,30 @@ The [`natsio/nats-box` image](https://github.com/nats-io/nats-box) includes the 
 
 ## Run nats-exp
 
-The CLI has two application commands. Neither currently uses positional arguments or has command-specific options:
+The CLI has two application commands:
 
 | Command | Description |
 | --- | --- |
-| `nats-exp publish` | Creates `TEST_STREAM` if needed, then periodically publishes test messages. |
-| `nats-exp consume` | Subscribes to `TEST_STREAM.*` and prints received messages. |
+| `nats-exp publish` | Creates the stream if needed, then periodically publishes test messages. |
+| `nats-exp consume` | Ensures the stream exists, subscribes, and prints received messages. |
 
-Both commands connect to `nats://foo:bar@127.0.0.1:4222` and require JetStream to be enabled. These connection settings are currently hard-coded.
+Both commands require JetStream to be enabled, and they can be started in either order.
 
-Use `nats-exp --help` or `nats-exp <command> --help` for help. The root command also shows a `-t, --toggle` flag, which is a generated placeholder and currently has no effect.
+Connection and stream settings are configurable:
+
+| Flag | Description | Default |
+| --- | --- | --- |
+| `--server` (persistent) | NATS server URL; can also be set with the `NATS_URL` environment variable | `nats://127.0.0.1:4222` (or `$NATS_URL`) |
+| `--stream` (persistent) | JetStream stream name | `TEST_STREAM` |
+| `--subject` (`publish` only) | Subject to publish to | `<stream>.subj` |
+| `--subject` (`consume` only) | Subject to subscribe to | `<stream>.*` |
+
+An override outside `<stream>.*` is added to the stream's subjects automatically when the stream is provisioned (an existing stream is updated if needed), so overrides work on a fresh server.
+
+For example: `NATS_URL=nats://localhost:4222 nats-exp --stream MY_STREAM publish`, or `nats-exp --server nats://user:pass@host:4222 consume`.
+
+The Compose server above runs without authentication, so no credentials are needed by default; pass them in `--server`/`NATS_URL` if you enable auth on your server.
+
+Use `nats-exp --help` or `nats-exp <command> --help` for help. Both commands exit cleanly on Ctrl-C/SIGTERM.
 
 Run `publish` and `consume` in separate terminals (tmux recommended).

@@ -1,16 +1,13 @@
-/*
-Copyright © 2022 NAME HERE <EMAIL ADDRESS>
-
-*/
 package cmd
 
 import (
 	"context"
+	"fmt"
 	"log"
-	"math/rand"
+	"math/rand/v2"
 	"time"
 
-	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/spf13/cobra"
 )
 
@@ -18,53 +15,67 @@ import (
 var publishCmd = &cobra.Command{
 	Use:   "publish",
 	Short: "Test JetStream publishing",
-	Run:   publish,
+	Args:  cobra.NoArgs,
+	RunE:  runPublishCmd,
+}
+
+// publishSubjectFlag backs the --subject flag of the publish command.
+var publishSubjectFlag string
+
+// publishedSubject resolves the subject to publish to: the explicit
+// override when given, otherwise "<stream>.subj".
+func publishedSubject(stream, override string) string {
+	if override != "" {
+		return override
+	}
+	return stream + ".subj"
 }
 
 func init() {
 	rootCmd.AddCommand(publishCmd)
+	publishCmd.Flags().StringVar(&publishSubjectFlag, "subject", "",
+		"subject to publish to (default: <stream>.subj; added to the stream's subjects if outside <stream>.*)")
 }
 
-func publish(cmd *cobra.Command, args []string) {
-	// Connect to NATS
-	nc, err := nats.Connect("nats://foo:bar@127.0.0.1:4222")
+func runPublishCmd(cmd *cobra.Command, args []string) error {
+	ctx, stop := signalContext(cmd.Context())
+	defer stop()
 
-	///nc, err := nats.Connect(nats.DefaultURL,)
-
+	nc, js, err := connectJetStream(resolvedServerURL())
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
+	defer drainConn(nc)
 	log.Println("Connected to NATS")
 
-	// Create JetStream Context
-	js, _ := nc.JetStream(nats.PublishAsyncMaxPending(256))
-
-	// Add the TEST_STREAM if it doesn't exist
-	_, err = js.AddStream(&nats.StreamConfig{
-		Name:     "TEST_STREAM",
-		Subjects: []string{"TEST_STREAM.*"},
-	})
-	if err != nil {
-		log.Fatal(err)
+	subject := publishedSubject(streamName, publishSubjectFlag)
+	if err := ensureStreamWithSubject(ctx, js, streamName, subject); err != nil {
+		return shutdownResult(ctx, err)
 	}
 
-	// Simple Stream Publisher
-	go func() {
-		for {
-			// Sleep 1-5 seconds
-			d := time.Duration(rand.Intn(5)) * time.Second
-			time.Sleep(d)
-			// Create test message
-			msg := "Time " + time.Now().Format("15:04:05")
+	return shutdownResult(ctx, publishLoop(ctx, js, subject, log.Default(), randomInterval))
+}
 
-			// And publish it
-			js.Publish("TEST_STREAM.subj", []byte(msg))
-			log.Println("Published: " + msg)
+// randomInterval returns a random delay of 1-5 seconds.
+func randomInterval() time.Duration {
+	return time.Duration(1+rand.IntN(5)) * time.Second
+}
+
+// publishLoop publishes a timestamped message every interval() until
+// ctx is cancelled. A publish failure aborts the loop with the error
+// instead of being silently dropped.
+func publishLoop(ctx context.Context, js jetstream.JetStream, subject string, logger *log.Logger, interval func() time.Duration) error {
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(interval()):
 		}
-	}()
 
-	// Keep running without stressing the cpu.
-	ctx := context.Background()
-	<-ctx.Done()
-
+		msg := "Time " + time.Now().Format("15:04:05")
+		if _, err := js.Publish(ctx, subject, []byte(msg)); err != nil {
+			return shutdownResult(ctx, fmt.Errorf("publish to %q: %w", subject, err))
+		}
+		logger.Println("Published: " + msg)
+	}
 }
