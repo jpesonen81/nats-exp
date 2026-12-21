@@ -188,8 +188,6 @@ func drainConn(nc *nats.Conn) {
 	}
 }
 
-// ensureStream creates the stream if it does not already exist,
-// binding the default "<name>.*" subject.
 // validateStreamName rejects names the server would reject, so
 // --stream fails fast at the command boundary with a clear error.
 func validateStreamName(name string) error {
@@ -254,6 +252,8 @@ func validateSubscribeSubject(subject string) error {
 	return nil
 }
 
+// ensureStream creates the stream if it does not already exist,
+// binding the default "<name>.*" subject.
 func ensureStream(ctx context.Context, js jetstream.JetStream, name string) error {
 	return ensureStreamWithSubject(ctx, js, name, name+".*")
 }
