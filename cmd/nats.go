@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -39,14 +40,39 @@ func shutdownResult(ctx context.Context, err error) error {
 
 // connectJetStream connects to NATS and returns the connection plus a
 // JetStream client. Errors are wrapped with the failing operation.
-func connectJetStream(url string) (*nats.Conn, jetstream.JetStream, error) {
-	nc, err := nats.Connect(url,
-		nats.Name("nats-exp"),
-		nats.DrainTimeout(10*time.Second),
-	)
-	if err != nil {
-		return nil, nil, fmt.Errorf("connect to NATS at %s: %w", redactedServerURL(url), err)
+// nats.Connect has no context variant, so it runs in a goroutine and
+// a cancelled ctx abandons the attempt (closing the connection if
+// it eventually succeeds) instead of blocking shutdown.
+func connectJetStream(ctx context.Context, url string) (*nats.Conn, jetstream.JetStream, error) {
+	type connectResult struct {
+		nc  *nats.Conn
+		err error
 	}
+	resultCh := make(chan connectResult, 1)
+	go func() {
+		nc, err := nats.Connect(url,
+			nats.Name("nats-exp"),
+			nats.DrainTimeout(10*time.Second),
+		)
+		resultCh <- connectResult{nc, err}
+	}()
+
+	var nc *nats.Conn
+	select {
+	case <-ctx.Done():
+		go func() {
+			if r := <-resultCh; r.nc != nil {
+				r.nc.Close()
+			}
+		}()
+		return nil, nil, fmt.Errorf("connect to NATS at %s: %w", redactedServerURL(url), ctx.Err())
+	case r := <-resultCh:
+		if r.err != nil {
+			return nil, nil, fmt.Errorf("connect to NATS at %s: %w", redactedServerURL(url), r.err)
+		}
+		nc = r.nc
+	}
+
 	js, err := jetstream.New(nc)
 	if err != nil {
 		nc.Close()
@@ -63,18 +89,42 @@ func redactedServerURL(raw string) string {
 	parts := strings.Split(raw, ",")
 	for i, p := range parts {
 		p = strings.TrimSpace(p)
-		if u, err := url.Parse(p); err == nil && u.User != nil {
+		if u, err := url.Parse(p); err == nil {
+			if strings.Contains(u.Opaque, "@") {
+				// Scheme-less user:pass@host parses as
+				// scheme+opaque with no User; strip textually.
+				parts[i] = stripUserinfo(p)
+				continue
+			}
+			// Always strip credentials and query/fragment (which
+			// can carry tokens), even when there is no userinfo:
+			// e.g. nats://host:4222/?token=x must not echo x.
 			u.User = nil
-			parts[i] = u.String()
+			u.RawQuery = ""
+			u.Fragment = ""
+			// Scheme-less opaque forms (host:port?token=x) keep
+			// the query inside Opaque, so truncate textually too.
+			parts[i] = stripQueryFragment(u.String())
 		} else if strings.Contains(p, "@") {
 			// Unparseable or scheme-less URL that still carries
 			// userinfo: strip it textually rather than echo it.
 			parts[i] = stripUserinfo(p)
 		} else {
-			parts[i] = p
+			// Unparseable and no userinfo: still never echo a
+			// query/fragment, which may carry a token.
+			parts[i] = stripQueryFragment(p)
 		}
 	}
 	return strings.Join(parts, ",")
+}
+
+// stripQueryFragment truncates s at the first '?' or '#', dropping
+// any query string or fragment a URL may carry.
+func stripQueryFragment(s string) string {
+	if idx := strings.IndexAny(s, "?#"); idx >= 0 {
+		return s[:idx]
+	}
+	return s
 }
 
 // stripUserinfo removes the "user[:password]@" authority prefix.
@@ -87,17 +137,119 @@ func stripUserinfo(s string) string {
 	if idx := strings.Index(rest, "/"); idx >= 0 {
 		authority, tail = rest[:idx], rest[idx:]
 	}
+	if idx := strings.IndexAny(tail, "?#"); idx >= 0 {
+		tail = tail[:idx]
+	}
 	if at := strings.LastIndex(authority, "@"); at >= 0 {
 		authority = authority[at+1:]
+	}
+	if idx := strings.IndexAny(authority, "?#"); idx >= 0 {
+		authority = authority[:idx]
 	}
 	return prefix + authority + tail
 }
 
-// drainConn gracefully drains the connection, logging any failure.
+// drainGracePeriod bounds how long drainConn waits for a drain to
+// complete before forcing the connection closed. It exceeds the
+// connection's subscription drain timeout (10s, see
+// connectJetStream) plus the library's publish-flush timeout (5s),
+// so a normal drain finishes well within it.
+var drainGracePeriod = 20 * time.Second
+
+// drainConn gracefully drains the connection and waits for the
+// drain to actually finish (the connection reaching CLOSED) before
+// returning, so process exit cannot truncate pending messages or
+// acknowledgments still being flushed. The wait is bounded by
+// drainGracePeriod — independent of the (already cancelled)
+// command context — after which the connection is explicitly
+// closed and we still wait for closure before returning.
 func drainConn(nc *nats.Conn) {
+	if nc == nil || nc.IsClosed() {
+		return
+	}
+	closedCh := nc.StatusChanged(nats.CLOSED)
+	defer nc.RemoveStatusListener(closedCh)
+
 	if err := nc.Drain(); err != nil {
 		log.Printf("drain connection: %v", err)
 	}
+	if nc.IsClosed() {
+		return
+	}
+
+	timer := time.NewTimer(drainGracePeriod)
+	defer timer.Stop()
+	select {
+	case <-closedCh:
+	case <-timer.C:
+		log.Printf("drain timed out after %s; closing connection", drainGracePeriod)
+		nc.Close()
+		<-closedCh
+	}
+}
+
+// validateStreamName rejects names the server would reject, so
+// --stream fails fast at the command boundary with a clear error.
+func validateStreamName(name string) error {
+	if name == "" {
+		return fmt.Errorf("invalid stream name: must not be empty")
+	}
+	for _, r := range name {
+		if unicode.IsSpace(r) || unicode.IsControl(r) || strings.ContainsRune(".*>/\\", r) {
+			return fmt.Errorf("invalid stream name %q: must not contain whitespace, '.', '*', '>', or path separators", name)
+		}
+	}
+	return nil
+}
+
+// subjectTokens splits and syntax-checks a subject: non-empty, no
+// whitespace/control characters, and no empty tokens.
+func subjectTokens(subject string) ([]string, error) {
+	if subject == "" {
+		return nil, fmt.Errorf("subject must not be empty")
+	}
+	for _, r := range subject {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			return nil, fmt.Errorf("invalid subject %q: must not contain whitespace or control characters", subject)
+		}
+	}
+	tokens := strings.Split(subject, ".")
+	for _, tok := range tokens {
+		if tok == "" {
+			return nil, fmt.Errorf("invalid subject %q: must not contain empty tokens", subject)
+		}
+	}
+	return tokens, nil
+}
+
+// validatePublishSubject ensures subject can be published to:
+// wildcards are only meaningful to subscribers, never publishers.
+func validatePublishSubject(subject string) error {
+	tokens, err := subjectTokens(subject)
+	if err != nil {
+		return err
+	}
+	for _, tok := range tokens {
+		if tok == "*" || tok == ">" {
+			return fmt.Errorf("invalid publish subject %q: wildcards are not allowed when publishing", subject)
+		}
+	}
+	return nil
+}
+
+// validateSubscribeSubject ensures subject can be subscribed to:
+// ">" is only valid as the final token.
+func validateSubscribeSubject(subject string) error {
+	tokens, err := subjectTokens(subject)
+	if err != nil {
+		return err
+	}
+	for i, tok := range tokens {
+		if tok == ">" && i != len(tokens)-1 {
+			return fmt.Errorf("invalid subscribe subject %q: '>' must be the final token", subject)
+		}
+	}
+	return nil
 }
 
 // ensureStream creates the stream if it does not already exist,
