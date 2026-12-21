@@ -89,20 +89,42 @@ func redactedServerURL(raw string) string {
 	parts := strings.Split(raw, ",")
 	for i, p := range parts {
 		p = strings.TrimSpace(p)
-		if u, err := url.Parse(p); err == nil && u.User != nil {
+		if u, err := url.Parse(p); err == nil {
+			if strings.Contains(u.Opaque, "@") {
+				// Scheme-less user:pass@host parses as
+				// scheme+opaque with no User; strip textually.
+				parts[i] = stripUserinfo(p)
+				continue
+			}
+			// Always strip credentials and query/fragment (which
+			// can carry tokens), even when there is no userinfo:
+			// e.g. nats://host:4222/?token=x must not echo x.
 			u.User = nil
 			u.RawQuery = ""
 			u.Fragment = ""
-			parts[i] = u.String()
+			// Scheme-less opaque forms (host:port?token=x) keep
+			// the query inside Opaque, so truncate textually too.
+			parts[i] = stripQueryFragment(u.String())
 		} else if strings.Contains(p, "@") {
 			// Unparseable or scheme-less URL that still carries
 			// userinfo: strip it textually rather than echo it.
 			parts[i] = stripUserinfo(p)
 		} else {
-			parts[i] = p
+			// Unparseable and no userinfo: still never echo a
+			// query/fragment, which may carry a token.
+			parts[i] = stripQueryFragment(p)
 		}
 	}
 	return strings.Join(parts, ",")
+}
+
+// stripQueryFragment truncates s at the first '?' or '#', dropping
+// any query string or fragment a URL may carry.
+func stripQueryFragment(s string) string {
+	if idx := strings.IndexAny(s, "?#"); idx >= 0 {
+		return s[:idx]
+	}
+	return s
 }
 
 // stripUserinfo removes the "user[:password]@" authority prefix.
