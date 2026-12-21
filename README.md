@@ -14,7 +14,7 @@ Start the server:
 docker compose up -d
 ```
 
-The server is available to applications on the host at `nats://localhost:4222`. The HTTP monitoring endpoint is exposed on port `8222` at `http://localhost:8222`. To view server logs or stop the server:
+The server is available to applications on the host at `nats://localhost:4222`. The HTTP monitoring endpoint is exposed on port `8222` at `http://localhost:8222`. Both ports are bound to the host's loopback interface only (the server runs without authentication). To view server logs or stop the server:
 
 ```sh
 docker compose logs -f nats

@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -29,6 +30,9 @@ func TestRedactedServerURL(t *testing.T) {
 		{"nats://user:secret@h1:4222,nats://h2:4222", "nats://h1:4222,nats://h2:4222"},
 		{"user:secret@127.0.0.1:4222", "127.0.0.1:4222"},
 		{"nats://user:secret@127.0.0.1:badport", "nats://127.0.0.1:badport"},
+		{"nats://user:secret@127.0.0.1:4222/?token=abc123", "nats://127.0.0.1:4222/"},
+		{"nats://user:secret@h:4222?token=abc#frag", "nats://h:4222"},
+		{"user:secret@h:4222?token=abc", "h:4222"},
 	}
 	for _, tc := range tests {
 		got := redactedServerURL(tc.raw)
@@ -42,7 +46,7 @@ func TestRedactedServerURL(t *testing.T) {
 }
 
 func TestConnectErrorRedactsCredentials(t *testing.T) {
-	_, _, err := connectJetStream("nats://user:s3cr3tpass@127.0.0.1:1")
+	_, _, err := connectJetStream(context.Background(), "nats://user:s3cr3tpass@127.0.0.1:1")
 	if err == nil {
 		t.Fatal("expected connection error")
 	}

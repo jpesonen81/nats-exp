@@ -61,18 +61,24 @@ func runPublishCmd(cmd *cobra.Command, args []string) error {
 	if publishIntervalFlag < 0 {
 		return fmt.Errorf("--interval must be >= 0, got %s", publishIntervalFlag)
 	}
+	if err := validateStreamName(streamName); err != nil {
+		return err
+	}
+	subject := publishedSubject(streamName, publishSubjectFlag)
+	if err := validatePublishSubject(subject); err != nil {
+		return err
+	}
 
 	ctx, stop := signalContext(cmd.Context())
 	defer stop()
 
-	nc, js, err := connectJetStream(resolvedServerURL())
+	nc, js, err := connectJetStream(ctx, resolvedServerURL())
 	if err != nil {
-		return err
+		return shutdownResult(ctx, err)
 	}
-	defer drainConn(nc)
+	defer drainConn(ctx, nc)
 	log.Println("Connected to NATS")
 
-	subject := publishedSubject(streamName, publishSubjectFlag)
 	if err := ensureStreamWithSubject(ctx, js, streamName, subject); err != nil {
 		return shutdownResult(ctx, err)
 	}

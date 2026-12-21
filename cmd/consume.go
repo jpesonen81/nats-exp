@@ -6,6 +6,7 @@ import (
 	"io"
 	"log"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/nats-io/nats.go/jetstream"
@@ -70,17 +71,22 @@ func runConsumeCmd(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	if err := validateStreamName(streamName); err != nil {
+		return err
+	}
+	subject := subscribedSubject(streamName, consumeSubjectFlag)
+	if err := validateSubscribeSubject(subject); err != nil {
+		return err
+	}
 
 	ctx, stop := signalContext(cmd.Context())
 	defer stop()
 
-	nc, js, err := connectJetStream(resolvedServerURL())
+	nc, js, err := connectJetStream(ctx, resolvedServerURL())
 	if err != nil {
-		return err
+		return shutdownResult(ctx, err)
 	}
-	defer drainConn(nc)
-
-	subject := subscribedSubject(streamName, consumeSubjectFlag)
+	defer drainConn(ctx, nc)
 
 	// Ensure the stream exists (supporting the requested subject) so
 	// consume can start before publish.
@@ -128,6 +134,8 @@ func consumeLoop(ctx context.Context, js jetstream.JetStream, opts consumeOption
 	}
 
 	var received atomic.Int64
+	var errMu sync.Mutex
+	var consumerErr error
 	cc, err := cons.Consume(func(m jetstream.Msg) {
 		// Claim a slot atomically: deliveries already buffered when
 		// the max is reached must not be printed beyond it.
@@ -135,19 +143,51 @@ func consumeLoop(ctx context.Context, js jetstream.JetStream, opts consumeOption
 		if opts.maxMessages > 0 && n > int64(opts.maxMessages) {
 			return
 		}
-		fmt.Fprintf(out, "Received a JetStream message: %s - %s\n", string(m.Data()), m.Subject())
+		reachedMax := opts.maxMessages > 0 && n >= int64(opts.maxMessages)
+		if _, err := fmt.Fprintf(out, "Received a JetStream message: %s - %s\n", string(m.Data()), m.Subject()); err != nil {
+			// Do not ack what we could not deliver to the output;
+			// the message stays pending for redelivery.
+			logger.Printf("write message on %q: %v", m.Subject(), err)
+			if reachedMax {
+				done()
+			}
+			return
+		}
 		if err := m.Ack(); err != nil {
 			logger.Printf("ack message on %q: %v", m.Subject(), err)
 		}
-		if opts.maxMessages > 0 && n >= int64(opts.maxMessages) {
+		if reachedMax {
 			done()
 		}
-	})
+	}, jetstream.ConsumeErrHandler(func(_ jetstream.ConsumeContext, err error) {
+		logger.Printf("consume error on stream %q: %v", opts.stream, err)
+		errMu.Lock()
+		if consumerErr == nil {
+			consumerErr = err
+		}
+		errMu.Unlock()
+	}))
 	if err != nil {
 		return shutdownResult(ctx, fmt.Errorf("consume from stream %q: %w", opts.stream, err))
 	}
 	defer cc.Stop()
 
-	<-doneCtx.Done()
-	return nil
+	select {
+	case <-doneCtx.Done():
+		return nil
+	case <-cc.Closed():
+		// The consumer stopped on its own (deleted, connection
+		// lost terminally, ...). Fail loudly instead of hanging
+		// until interrupted, unless shutdown/max already won.
+		errMu.Lock()
+		cerr := consumerErr
+		errMu.Unlock()
+		if cerr != nil {
+			return shutdownResult(ctx, fmt.Errorf("consume from stream %q: %w", opts.stream, cerr))
+		}
+		if doneCtx.Err() != nil {
+			return nil
+		}
+		return fmt.Errorf("consume from stream %q: consumer stopped unexpectedly", opts.stream)
+	}
 }
