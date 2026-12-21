@@ -21,7 +21,7 @@ docker compose logs -f nats
 docker compose down
 ```
 
-JetStream is enabled, but the current Compose configuration does not mount persistent storage. Stream data may be lost when the server container is removed.
+JetStream is enabled with its store directory on the `nats-data` Docker volume, so stream data survives container restarts and `docker compose down`. Use `docker compose down -v` to also delete the volume and all stored messages.
 
 ## NATS CLI
 
