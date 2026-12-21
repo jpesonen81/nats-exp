@@ -44,7 +44,8 @@ func (e *chaosRestoreError) Unwrap() error {
 
 func swarmShutdownResult(ctx context.Context, err error) error {
 	var restoreErr *chaosRestoreError
-	if errors.As(err, &restoreErr) {
+	var consumerCleanupErr *swarmConsumerCleanupError
+	if errors.As(err, &restoreErr) || errors.As(err, &consumerCleanupErr) {
 		return err
 	}
 	return shutdownResult(ctx, err)

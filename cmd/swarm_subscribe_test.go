@@ -2,8 +2,11 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
+
+	"github.com/nats-io/nats.go/jetstream"
 )
 
 func TestSampleSpecsDistinct(t *testing.T) {
@@ -35,6 +38,10 @@ func runSubPoolFor(t *testing.T, cfg subPoolConfig, runFor time.Duration) *swarm
 	if err != nil {
 		t.Fatalf("provision: %v", err)
 	}
+	consumers, err := newSwarmConsumerSet()
+	if err != nil {
+		t.Fatalf("create consumer set: %v", err)
+	}
 	// Publish a few messages before subscribers start (pull
 	// consumers deliver from the beginning by default).
 	for _, spec := range specs {
@@ -47,7 +54,7 @@ func runSubPoolFor(t *testing.T, cfg subPoolConfig, runFor time.Duration) *swarm
 
 	done := make(chan struct{})
 	go func() {
-		manageSubPool(ctx, js, specs, cfg, newSwarmRNG(99), stats)
+		manageSubPool(ctx, js, specs, cfg, newSwarmRNG(99), stats, consumers)
 		close(done)
 	}()
 
@@ -55,6 +62,11 @@ func runSubPoolFor(t *testing.T, cfg subPoolConfig, runFor time.Duration) *swarm
 	case <-done:
 	case <-time.After(10 * time.Second):
 		t.Fatal("subscriber pool did not return after ctx timeout")
+	}
+	cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), swarmConsumerCleanupTimeout)
+	defer cleanupCancel()
+	if err := consumers.cleanup(cleanupCtx, js); err != nil {
+		t.Fatalf("cleanup swarm consumers: %v", err)
 	}
 	return stats
 }
@@ -90,5 +102,134 @@ func TestManageSubPoolFailureNaks(t *testing.T) {
 	}
 	if snap.SubAck != 0 {
 		t.Errorf("failureProb=1 should produce no acks, got %d", snap.SubAck)
+	}
+}
+
+func TestRunSwarmCleansUpOnlyOwnedConsumers(t *testing.T) {
+	js := startTestServer(t)
+	gen := testStreamGen()
+	gen.Count = 1
+	gen.Retentions = []string{"limits"}
+	gen.MaxAgeMin, gen.MaxAgeMax = time.Minute, time.Minute
+	stats := &swarmStats{}
+	specs, err := provisionStreams(context.Background(), js, gen, newSwarmRNG(1).NewRand(), stats)
+	if err != nil {
+		t.Fatalf("provision stream: %v", err)
+	}
+	stream, err := js.Stream(context.Background(), specs[0].Name)
+	if err != nil {
+		t.Fatalf("fetch stream: %v", err)
+	}
+	const preexistingDurable = "workers-sw_01"
+	if _, err := stream.CreateConsumer(context.Background(), jetstream.ConsumerConfig{
+		Durable:   preexistingDurable,
+		AckPolicy: jetstream.AckExplicitPolicy,
+		AckWait:   4 * time.Second,
+	}); err != nil {
+		t.Fatalf("create pre-existing durable: %v", err)
+	}
+
+	plan := swarmPlan{
+		Streams: gen,
+		Subscribers: []subPoolConfig{{
+			Role: "SUB", TargetPoolSize: 1, SpawnInterval: 10 * time.Millisecond,
+			TTLMin: 2 * time.Second, TTLMax: 2 * time.Second,
+			StreamsPerWorkerMin: 1, StreamsPerWorkerMax: 1,
+			SectorMin: 1, SectorMax: 1,
+		}},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := runSwarm(ctx, js, plan, false, newSwarmRNG(2))
+		done <- err
+	}()
+	sawSwarmConsumer := false
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) && !sawSwarmConsumer {
+		lister := stream.ListConsumers(context.Background())
+		for info := range lister.Info() {
+			if info.Name != preexistingDurable {
+				sawSwarmConsumer = true
+			}
+		}
+
+		if err := lister.Err(); err != nil {
+			cancel()
+			t.Fatalf("list consumers during swarm: %v", err)
+		}
+		if !sawSwarmConsumer {
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("runSwarm: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("runSwarm did not finish consumer cleanup")
+	}
+	if !sawSwarmConsumer {
+		t.Fatal("swarm did not create its run-scoped consumer")
+	}
+
+	stream, err = js.Stream(context.Background(), specs[0].Name)
+	if err != nil {
+		t.Fatalf("fetch stream after swarm: %v", err)
+	}
+	var consumers []string
+	lister := stream.ListConsumers(context.Background())
+	for info := range lister.Info() {
+		consumers = append(consumers, info.Name)
+	}
+	if err := lister.Err(); err != nil {
+		t.Fatalf("list consumers after swarm: %v", err)
+	}
+	if len(consumers) != 1 || consumers[0] != preexistingDurable {
+		t.Errorf("remaining consumers = %v, want only pre-existing %q", consumers, preexistingDurable)
+	}
+}
+
+func TestSwarmConsumerCleanupSkipsExistingNameCollision(t *testing.T) {
+	js := startTestServer(t)
+	ctx := context.Background()
+	spec := streamSpec{
+		Name: "SW_01", Subject: "sw.01.events.>",
+		RetentionPolicy: jetstream.LimitsPolicy, MaxAge: time.Minute,
+	}
+	if err := provisionStream(ctx, js, spec); err != nil {
+		t.Fatalf("provision stream: %v", err)
+	}
+	stream, err := js.Stream(ctx, spec.Name)
+	if err != nil {
+		t.Fatalf("fetch stream: %v", err)
+	}
+	consumers, err := newSwarmConsumerSet()
+	if err != nil {
+		t.Fatalf("create consumer set: %v", err)
+	}
+	preexisting := consumers.consumerName(spec.Name, 0)
+	config := jetstream.ConsumerConfig{AckPolicy: jetstream.AckExplicitPolicy}
+	if _, err := stream.CreateConsumer(ctx, jetstream.ConsumerConfig{
+		Durable: preexisting, AckPolicy: jetstream.AckExplicitPolicy,
+	}); err != nil {
+		t.Fatalf("create pre-existing consumer: %v", err)
+	}
+	if _, err := consumers.createOrGet(ctx, stream, spec.Name, config); err != nil {
+		t.Fatalf("create run-owned consumer after collision: %v", err)
+	}
+
+	cleanupCtx, cancel := context.WithTimeout(context.Background(), swarmConsumerCleanupTimeout)
+	defer cancel()
+	if err := consumers.cleanup(cleanupCtx, js); err != nil {
+		t.Fatalf("cleanup run-owned consumer: %v", err)
+	}
+	if _, err := stream.Consumer(ctx, preexisting); err != nil {
+		t.Errorf("pre-existing consumer was removed: %v", err)
+	}
+	if _, err := stream.Consumer(ctx, consumers.consumerName(spec.Name, 1)); !errors.Is(err, jetstream.ErrConsumerNotFound) {
+		t.Errorf("run-owned consumer lookup error = %v, want consumer not found", err)
 	}
 }

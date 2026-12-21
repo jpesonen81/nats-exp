@@ -89,6 +89,13 @@ func runSwarm(ctx context.Context, js jetstream.JetStream, plan swarmPlan, allow
 	if err != nil {
 		return stats.snapshot(), err
 	}
+	var consumers *swarmConsumerSet
+	if len(plan.Subscribers) > 0 {
+		consumers, err = newSwarmConsumerSet()
+		if err != nil {
+			return stats.snapshot(), err
+		}
+	}
 	stats.logEvent("Booting swarm simulation...")
 	nc := js.Conn()
 
@@ -116,7 +123,7 @@ func runSwarm(ctx context.Context, js jetstream.JetStream, plan swarmPlan, allow
 		wg.Add(1)
 		go func(cfg subPoolConfig) {
 			defer wg.Done()
-			manageSubPool(ctx, js, streams, cfg, rng, stats)
+			manageSubPool(ctx, js, streams, cfg, rng, stats, consumers)
 		}(cfg)
 	}
 	wg.Wait()
@@ -125,6 +132,13 @@ func runSwarm(ctx context.Context, js jetstream.JetStream, plan swarmPlan, allow
 	var errs []error
 	for err := range reaperErrors {
 		errs = append(errs, err)
+	}
+	if consumers != nil {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), swarmConsumerCleanupTimeout)
+		if err := consumers.cleanup(cleanupCtx, js); err != nil {
+			errs = append(errs, &swarmConsumerCleanupError{err: err})
+		}
+		cancel()
 	}
 	return stats.snapshot(), errors.Join(errs...)
 }

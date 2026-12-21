@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"math/rand/v2"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -44,7 +43,7 @@ func pauseCtx(ctx context.Context, d time.Duration) bool {
 // manageSubPool spawns roaming subscriber workers up to the target
 // pool size at the spawn interval. It returns only after ctx is
 // done AND every spawned worker has finished.
-func manageSubPool(ctx context.Context, js jetstream.JetStream, specs []streamSpec, cfg subPoolConfig, rng *swarmRNG, stats *swarmStats) {
+func manageSubPool(ctx context.Context, js jetstream.JetStream, specs []streamSpec, cfg subPoolConfig, rng *swarmRNG, stats *swarmStats, consumers *swarmConsumerSet) {
 	candidates := specsInSectorRange(specs, cfg.SectorMin, cfg.SectorMax)
 	if len(candidates) == 0 {
 		stats.logEvent(fmt.Sprintf("SUB pool %s: no provisioned streams in sector range [%d, %d]", cfg.Role, cfg.SectorMin, cfg.SectorMax))
@@ -80,13 +79,13 @@ func manageSubPool(ctx context.Context, js jetstream.JetStream, specs []streamSp
 				defer poolActive.Add(-1)
 				defer stats.ActiveSubs.Add(-1)
 				defer stats.logEvent(fmt.Sprintf("SUB - %s retired", workerID))
-				subscribeWorker(ctx, js, candidates, cfg, workerID, rng, life, stats)
+				subscribeWorker(ctx, js, candidates, cfg, workerID, rng, life, stats, consumers)
 			}(id, ttl)
 		}
 	}
 }
 
-func subscribeWorker(ctx context.Context, js jetstream.JetStream, candidates []streamSpec, cfg subPoolConfig, workerID string, rng *swarmRNG, life time.Duration, stats *swarmStats) {
+func subscribeWorker(ctx context.Context, js jetstream.JetStream, candidates []streamSpec, cfg subPoolConfig, workerID string, rng *swarmRNG, life time.Duration, stats *swarmStats, consumers *swarmConsumerSet) {
 	wCtx, wCancel := context.WithTimeout(ctx, life)
 	defer wCancel()
 
@@ -99,19 +98,19 @@ func subscribeWorker(ctx context.Context, js jetstream.JetStream, candidates []s
 		subWG.Add(1)
 		go func(spec streamSpec) {
 			defer subWG.Done()
-			consumeStreamLoop(wCtx, js, spec, cfg, rng.NewRand(), stats)
+			consumeStreamLoop(wCtx, js, spec, cfg, rng.NewRand(), stats, consumers)
 		}(spec)
 	}
 	subWG.Wait()
 }
 
-// consumeStreamLoop pull-consumes one stream under a durable
-// consumer shared by all workers on that stream. It re-resolves
-// the stream/consumer each round so a chaos-deleted stream is
-// picked back up once respawned. All pauses are ctx-aware; a
-// worker ending mid-work leaves the message pending (unacked).
-func consumeStreamLoop(ctx context.Context, js jetstream.JetStream, spec streamSpec, cfg subPoolConfig, rng *rand.Rand, stats *swarmStats) {
-	consumerName := "workers-" + strings.ToLower(spec.Name)
+// consumeStreamLoop pull-consumes one stream under a run-scoped
+// durable consumer shared by all workers on that stream. The run
+// cleans up owned consumers after every worker has exited.
+// It re-resolves the stream/consumer each round so a chaos-deleted
+// stream is picked back up once respawned. A worker ending mid-work
+// leaves the message pending (unacked).
+func consumeStreamLoop(ctx context.Context, js jetstream.JetStream, spec streamSpec, cfg subPoolConfig, rng *rand.Rand, stats *swarmStats, consumers *swarmConsumerSet) {
 	for {
 		if ctx.Err() != nil {
 			return
@@ -123,8 +122,7 @@ func consumeStreamLoop(ctx context.Context, js jetstream.JetStream, spec streamS
 			}
 			continue
 		}
-		cons, err := stream.CreateOrUpdateConsumer(ctx, jetstream.ConsumerConfig{
-			Durable:   consumerName,
+		cons, err := consumers.createOrGet(ctx, stream, spec.Name, jetstream.ConsumerConfig{
 			AckPolicy: jetstream.AckExplicitPolicy,
 			AckWait:   4 * time.Second,
 		})
