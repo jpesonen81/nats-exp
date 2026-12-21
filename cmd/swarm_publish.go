@@ -109,7 +109,17 @@ func publishWorker(ctx context.Context, nc *nats.Conn, js jetstream.JetStream, c
 			payload := []byte(fmt.Sprintf(`{"pub":%q,"seq":%d,"event":%q,"ts":%d}`, workerID, seq, event, time.Now().UnixMilli()))
 			if _, err := js.Publish(wCtx, subj, payload); err != nil {
 				stats.JSPubErr.Add(1)
-				stats.logEvent(fmt.Sprintf("PUB %s publish to %s failed: %v", workerID, subj, err))
+				if wCtx.Err() != nil {
+					stats.logEvent(fmt.Sprintf("PUB %s publish to %s failed while stopping: %v", workerID, subj, err))
+					continue
+				}
+				if cerr := nc.Publish(subj, payload); cerr != nil {
+					stats.CorePubErr.Add(1)
+					stats.logEvent(fmt.Sprintf("PUB %s JetStream publish to %s failed: %v; core fallback failed: %v", workerID, subj, err, cerr))
+				} else {
+					stats.CorePubOK.Add(1)
+					stats.logEvent(fmt.Sprintf("PUB %s JetStream publish to %s failed: %v; core fallback succeeded", workerID, subj, err))
+				}
 			} else {
 				stats.JSPubOK.Add(1)
 			}

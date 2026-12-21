@@ -1,9 +1,15 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/nats-io/nats.go/jetstream"
 )
 
 func TestSpecsInSectorRange(t *testing.T) {
@@ -72,5 +78,63 @@ func TestManagePubPoolRogueCore(t *testing.T) {
 	}
 	if snap.JSPubOK != 0 {
 		t.Errorf("rogue-only pool should have no JS publishes, got %d", snap.JSPubOK)
+	}
+}
+
+func TestPublishWorkerFallsBackToCoreAfterTransientJetStreamError(t *testing.T) {
+	js := startTestServer(t)
+	nc := js.Conn()
+	subject := "sw.01.events.temp"
+	sub, err := nc.SubscribeSync(subject)
+	if err != nil {
+		t.Fatalf("subscribe to core subject: %v", err)
+	}
+	if err := nc.Flush(); err != nil {
+		t.Fatalf("flush core subscription: %v", err)
+	}
+
+	var calls atomic.Int32
+	var failedSubject string
+	var failedPayload []byte
+	fake := &fakeJetStream{
+		conn: nc,
+		publishFn: func(_ context.Context, subject string, payload []byte) (*jetstream.PubAck, error) {
+			if calls.Add(1) == 1 {
+				failedSubject = subject
+				failedPayload = append([]byte(nil), payload...)
+				return nil, errors.New("transient JetStream error")
+			}
+			return &jetstream.PubAck{}, nil
+		},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	stats := &swarmStats{}
+	cfg := pubPoolConfig{
+		Role: "PUB", PublishInterval: 10 * time.Millisecond,
+		EventTypes: []string{"temp"},
+	}
+	publishWorker(ctx, nc, fake, []streamSpec{{Subject: "sw.01.events.>"}}, cfg, "PUB-1", newSwarmRNG(1).NewRand(), time.Second, stats)
+
+	snap := stats.snapshot()
+	if snap.JSPubErr != 1 || snap.CorePubOK != 1 || snap.CorePubErr != 0 {
+		t.Errorf("unexpected fallback counters: %+v", snap)
+	}
+	if snap.JSPubOK == 0 {
+		t.Errorf("expected subsequent JetStream publishes to succeed: %+v", snap)
+	}
+	if snap.RogueCore != 0 {
+		t.Errorf("normal event fallback must not count as rogue traffic: %d", snap.RogueCore)
+	}
+	if !strings.Contains(snap.LastEvent, "core fallback") {
+		t.Errorf("expected fallback outcome to be logged, got %q", snap.LastEvent)
+	}
+
+	msg, err := sub.NextMsg(time.Second)
+	if err != nil {
+		t.Fatalf("receive fallback core message: %v", err)
+	}
+	if msg.Subject != subject || msg.Subject != failedSubject || !bytes.Equal(msg.Data, failedPayload) {
+		t.Errorf("unexpected fallback message: subject=%q data=%s", msg.Subject, msg.Data)
 	}
 }
