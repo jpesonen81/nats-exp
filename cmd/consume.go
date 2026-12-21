@@ -135,8 +135,17 @@ func consumeLoop(ctx context.Context, js jetstream.JetStream, opts consumeOption
 
 	var received atomic.Int64
 	var errMu sync.Mutex
-	var consumerErr error
+	var consumerErr, writeErr error
+	firstWriteErr := func() error {
+		errMu.Lock()
+		defer errMu.Unlock()
+		return writeErr
+	}
 	cc, err := cons.Consume(func(m jetstream.Msg) {
+		// A previous write failure is terminal (see below).
+		if firstWriteErr() != nil {
+			return
+		}
 		// Claim a slot atomically: deliveries already buffered when
 		// the max is reached must not be printed beyond it.
 		n := received.Add(1)
@@ -146,11 +155,18 @@ func consumeLoop(ctx context.Context, js jetstream.JetStream, opts consumeOption
 		reachedMax := opts.maxMessages > 0 && n >= int64(opts.maxMessages)
 		if _, err := fmt.Fprintf(out, "Received a JetStream message: %s - %s\n", string(m.Data()), m.Subject()); err != nil {
 			// Do not ack what we could not deliver to the output;
-			// the message stays pending for redelivery.
+			// the message stays pending for redelivery. The
+			// failure is terminal: record it and stop, so the
+			// caller returns the write error instead of a
+			// short-changed success (a failed write must not
+			// silently consume a --max-messages slot).
 			logger.Printf("write message on %q: %v", m.Subject(), err)
-			if reachedMax {
-				done()
+			errMu.Lock()
+			if writeErr == nil {
+				writeErr = err
 			}
+			errMu.Unlock()
+			done()
 			return
 		}
 		if err := m.Ack(); err != nil {
@@ -174,11 +190,17 @@ func consumeLoop(ctx context.Context, js jetstream.JetStream, opts consumeOption
 
 	select {
 	case <-doneCtx.Done():
+		if werr := firstWriteErr(); werr != nil {
+			return shutdownResult(ctx, fmt.Errorf("write message from stream %q: %w", opts.stream, werr))
+		}
 		return nil
 	case <-cc.Closed():
 		// The consumer stopped on its own (deleted, connection
 		// lost terminally, ...). Fail loudly instead of hanging
 		// until interrupted, unless shutdown/max already won.
+		if werr := firstWriteErr(); werr != nil {
+			return shutdownResult(ctx, fmt.Errorf("write message from stream %q: %w", opts.stream, werr))
+		}
 		errMu.Lock()
 		cerr := consumerErr
 		errMu.Unlock()
