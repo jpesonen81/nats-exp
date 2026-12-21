@@ -16,6 +16,13 @@ import (
 // startTestServer runs an embedded NATS server with JetStream enabled
 // and returns a JetStream client connected to it.
 func startTestServer(t *testing.T) jetstream.JetStream {
+	js, _ := startTestServerURL(t)
+	return js
+}
+
+// startTestServerURL is startTestServer plus the server URL, for
+// tests that exercise the full command path (which dials itself).
+func startTestServerURL(t *testing.T) (jetstream.JetStream, string) {
 	t.Helper()
 
 	opts := &server.Options{
@@ -46,7 +53,7 @@ func startTestServer(t *testing.T) jetstream.JetStream {
 	if err != nil {
 		t.Fatalf("create JetStream client: %v", err)
 	}
-	return js
+	return js, s.ClientURL()
 }
 
 // lineWriter forwards each Write to a channel so tests can observe

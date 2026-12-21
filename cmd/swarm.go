@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/spf13/cobra"
 )
 
@@ -68,23 +69,36 @@ func runSwarmCmd(cmd *cobra.Command, args []string) error {
 	}
 	defer drainConn(nc)
 
-	stats := &swarmStats{}
-	rng := newSwarmRNG(swarmSeed)
-	streams, err := provisionStreams(ctx, js, plan.Streams, rng.NewRand(), stats)
+	snap, err := runSwarm(ctx, js, plan, chaos, newSwarmRNG(swarmSeed))
 	if err != nil {
 		return shutdownResult(ctx, err)
 	}
+	fmt.Fprintf(cmd.OutOrStdout(), "Provisioned %d stream(s)\n", snap.StreamsProvisioned)
+
+	fmt.Fprintf(cmd.OutOrStdout(),
+		"Simulation complete: streams=%d streamErr=%d jsPubOK=%d jsPubErr=%d corePubOK=%d corePubErr=%d rogue=%d subAck=%d subNak=%d subAckErr=%d chaosPurges=%d chaosNukes=%d chaosErr=%d activePubs=%d activeSubs=%d\n",
+		snap.StreamsProvisioned, snap.StreamErrors, snap.JSPubOK, snap.JSPubErr, snap.CorePubOK, snap.CorePubErr, snap.RogueCore,
+		snap.SubAck, snap.SubNak, snap.SubAckErr, snap.ChaosPurges, snap.ChaosNukes, snap.ChaosErr, snap.ActivePubs, snap.ActiveSubs)
+	return nil
+}
+
+func runSwarm(ctx context.Context, js jetstream.JetStream, plan swarmPlan, allowChaos bool, rng *swarmRNG) (swarmStatsSnapshot, error) {
+	stats := &swarmStats{}
+	streams, err := provisionStreams(ctx, js, plan.Streams, rng.NewRand(), stats)
+	if err != nil {
+		return stats.snapshot(), err
+	}
 	stats.logEvent("Booting swarm simulation...")
-	fmt.Fprintf(cmd.OutOrStdout(), "Provisioned %d stream(s)\n", len(streams))
+	nc := js.Conn()
 
 	var wg sync.WaitGroup
-	if chaos {
+	if chaosEnabled(plan, allowChaos) {
 		for i := 0; i < 3; i++ {
 			wg.Add(1)
 			go func(reaperID int) {
 				defer wg.Done()
-				runChaosReaper(ctx, js, streams, stats, reaperID, rng.NewRand())
-			}(i + 1)
+				runChaosReaper(ctx, js, streams, stats, reaperID+1, rng.NewRand())
+			}(i)
 		}
 	}
 	for _, cfg := range plan.Publishers {
@@ -103,11 +117,7 @@ func runSwarmCmd(cmd *cobra.Command, args []string) error {
 	}
 	wg.Wait()
 
-	snap := stats.snapshot()
-	fmt.Fprintf(cmd.OutOrStdout(),
-		"Simulation complete: streams=%d streamErr=%d jsPubOK=%d jsPubErr=%d corePubOK=%d corePubErr=%d subAck=%d subNak=%d subAckErr=%d\n",
-		snap.StreamsProvisioned, snap.StreamErrors, snap.JSPubOK, snap.JSPubErr, snap.CorePubOK, snap.CorePubErr, snap.SubAck, snap.SubNak, snap.SubAckErr)
-	return nil
+	return stats.snapshot(), nil
 }
 
 // swarmServerURL resolves the effective server URL for a swarm run:
