@@ -186,6 +186,97 @@ func TestProvisionStreamsRejectsIncompatibleExistingStream(t *testing.T) {
 	}
 }
 
+func TestProvisionStreamsRejectsExistingMaxAgeOutsidePlanRange(t *testing.T) {
+	js := startTestServer(t)
+	ctx := context.Background()
+	original := jetstream.StreamConfig{
+		Name:      "SW_01",
+		Subjects:  []string{"legacy.>"},
+		Retention: jetstream.WorkQueuePolicy,
+		MaxAge:    3 * time.Minute,
+	}
+	if _, err := js.CreateStream(ctx, original); err != nil {
+		t.Fatalf("create existing stream: %v", err)
+	}
+
+	gen := testStreamGen()
+	gen.Count = 1
+	gen.Retentions = []string{"workqueue"}
+	gen.MaxAgeMin = time.Minute
+	gen.MaxAgeMax = 2 * time.Minute
+	_, err := provisionStreams(ctx, js, gen, newSwarmRNG(1).RandFor("test-provision", 0), &swarmStats{})
+	if err == nil || !strings.Contains(err.Error(), "max age") {
+		t.Fatalf("provisionStreams error = %v, want incompatible max-age error", err)
+	}
+	stream, err := js.Stream(ctx, original.Name)
+	if err != nil {
+		t.Fatalf("fetch existing stream: %v", err)
+	}
+	info, err := stream.Info(ctx)
+	if err != nil {
+		t.Fatalf("existing stream info: %v", err)
+	}
+	if !reflect.DeepEqual(info.Config.Subjects, original.Subjects) ||
+		info.Config.Retention != original.Retention ||
+		info.Config.MaxAge != original.MaxAge {
+		t.Errorf("incompatible stream was modified: %+v", info.Config)
+	}
+}
+
+func TestProvisionStreamsReusesExistingRandomizedConfiguration(t *testing.T) {
+	js := startTestServer(t)
+	ctx := context.Background()
+	gen := testStreamGen()
+	gen.Count = 1
+	gen.MaxAgeMin = 10 * time.Second
+	gen.MaxAgeMax = 2 * time.Hour
+
+	firstSeed, secondSeed := int64(11), int64(202)
+	firstGenerated := generateStreamSpecs(gen, newSwarmRNG(firstSeed).RandFor("test-provision", 0))[0]
+	secondGenerated := generateStreamSpecs(gen, newSwarmRNG(secondSeed).RandFor("test-provision", 0))[0]
+	if firstGenerated.Retention == secondGenerated.Retention && firstGenerated.MaxAge == secondGenerated.MaxAge {
+		t.Fatal("test seeds produced identical generated retention and max age")
+	}
+
+	first, err := provisionStreams(ctx, js, gen, newSwarmRNG(firstSeed).RandFor("test-provision", 0), &swarmStats{})
+	if err != nil {
+		t.Fatalf("first provisioning: %v", err)
+	}
+	second, err := provisionStreams(ctx, js, gen, newSwarmRNG(secondSeed).RandFor("test-provision", 0), &swarmStats{})
+	if err != nil {
+		t.Fatalf("second provisioning: %v", err)
+	}
+	if len(first) != 1 || len(second) != 1 {
+		t.Fatalf("provisioned %d then %d specs, want 1 each", len(first), len(second))
+	}
+	if second[0].Retention != first[0].Retention ||
+		second[0].RetentionPolicy != first[0].RetentionPolicy ||
+		second[0].MaxAge != first[0].MaxAge {
+		t.Errorf("second spec config = %q/%v/%s, want existing config %q/%v/%s",
+			second[0].Retention, second[0].RetentionPolicy, second[0].MaxAge,
+			first[0].Retention, first[0].RetentionPolicy, first[0].MaxAge)
+	}
+
+	if err := js.DeleteStream(ctx, first[0].Name); err != nil {
+		t.Fatalf("delete stream before simulated chaos restoration: %v", err)
+	}
+	if err := restoreStream(ctx, js, second[0]); err != nil {
+		t.Fatalf("restore stream from second run spec: %v", err)
+	}
+	stream, err := js.Stream(ctx, first[0].Name)
+	if err != nil {
+		t.Fatalf("fetch restored stream: %v", err)
+	}
+	info, err := stream.Info(ctx)
+	if err != nil {
+		t.Fatalf("restored stream info: %v", err)
+	}
+	if info.Config.Retention != first[0].RetentionPolicy || info.Config.MaxAge != first[0].MaxAge {
+		t.Errorf("restored config retention=%v maxAge=%s, want %v/%s",
+			info.Config.Retention, info.Config.MaxAge, first[0].RetentionPolicy, first[0].MaxAge)
+	}
+}
+
 func TestProvisionStreams(t *testing.T) {
 	js := startTestServer(t)
 	ctx := context.Background()

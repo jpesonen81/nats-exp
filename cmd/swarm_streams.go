@@ -72,9 +72,18 @@ func generateStreamSpecs(gen streamGeneratorConfig, rng *rand.Rand) []streamSpec
 }
 
 func provisionStream(ctx context.Context, js jetstream.JetStream, spec streamSpec) error {
+	_, err := provisionStreamWithPlan(ctx, js, spec, nil)
+	return err
+}
+
+func provisionStreamForPlan(ctx context.Context, js jetstream.JetStream, spec streamSpec, gen streamGeneratorConfig) (streamSpec, error) {
+	return provisionStreamWithPlan(ctx, js, spec, &gen)
+}
+
+func provisionStreamWithPlan(ctx context.Context, js jetstream.JetStream, spec streamSpec, gen *streamGeneratorConfig) (streamSpec, error) {
 	stream, err := js.Stream(ctx, spec.Name)
 	if err == nil {
-		return prepareExistingSwarmStream(ctx, js, stream, spec)
+		return prepareExistingSwarmStream(ctx, js, stream, spec, gen)
 	}
 
 	config := jetstream.StreamConfig{
@@ -87,11 +96,11 @@ func provisionStream(ctx context.Context, js jetstream.JetStream, spec streamSpe
 	if err != nil {
 		stream, lookupErr := js.Stream(ctx, spec.Name)
 		if lookupErr != nil {
-			return fmt.Errorf("create stream %q: %w", spec.Name, err)
+			return spec, fmt.Errorf("create stream %q: %w", spec.Name, err)
 		}
-		return prepareExistingSwarmStream(ctx, js, stream, spec)
+		return prepareExistingSwarmStream(ctx, js, stream, spec, gen)
 	}
-	return nil
+	return spec, nil
 }
 
 type streamConfigCompatibilityError struct {
@@ -106,31 +115,69 @@ func (e *streamConfigCompatibilityError) Unwrap() error {
 	return e.err
 }
 
-func prepareExistingSwarmStream(ctx context.Context, js jetstream.JetStream, stream jetstream.Stream, spec streamSpec) error {
+func prepareExistingSwarmStream(ctx context.Context, js jetstream.JetStream, stream jetstream.Stream, spec streamSpec, gen *streamGeneratorConfig) (streamSpec, error) {
 	info, err := stream.Info(ctx)
 	if err != nil {
-		return fmt.Errorf("fetch stream %q info: %w", spec.Name, err)
+		return spec, fmt.Errorf("fetch stream %q info: %w", spec.Name, err)
 	}
-	if info.Config.Retention != spec.RetentionPolicy {
-		return &streamConfigCompatibilityError{err: fmt.Errorf(
-			"existing stream %q has retention %v, plan requires %v",
-			spec.Name, info.Config.Retention, spec.RetentionPolicy)}
+	if gen == nil {
+		if info.Config.Retention != spec.RetentionPolicy {
+			return spec, &streamConfigCompatibilityError{err: fmt.Errorf(
+				"existing stream %q has retention %v, expected %v",
+				spec.Name, info.Config.Retention, spec.RetentionPolicy)}
+		}
+		if info.Config.MaxAge != spec.MaxAge {
+			return spec, &streamConfigCompatibilityError{err: fmt.Errorf(
+				"existing stream %q has max age %s, expected %s",
+				spec.Name, info.Config.MaxAge, spec.MaxAge)}
+		}
+	} else {
+		retention := ""
+		for _, allowed := range gen.Retentions {
+			if retentionPolicyOf(allowed) == info.Config.Retention {
+				retention = allowed
+				break
+			}
+		}
+		if retention == "" {
+			return spec, &streamConfigCompatibilityError{err: fmt.Errorf(
+				"existing stream %q has retention %v, not allowed by the plan",
+				spec.Name, info.Config.Retention)}
+		}
+		if !maxAgeAllowedByPlan(info.Config.MaxAge, gen.MaxAgeMin, gen.MaxAgeMax) {
+			maxAgeRange := fmt.Sprintf("[%s, %s)", gen.MaxAgeMin, gen.MaxAgeMax)
+			if gen.MaxAgeMax <= gen.MaxAgeMin {
+				maxAgeRange = gen.MaxAgeMin.String()
+			}
+			return spec, &streamConfigCompatibilityError{err: fmt.Errorf(
+				"existing stream %q has max age %s, outside the plan range %s",
+				spec.Name, info.Config.MaxAge, maxAgeRange)}
+		}
+		spec.Retention = retention
+		spec.RetentionPolicy = info.Config.Retention
+		spec.MaxAge = info.Config.MaxAge
 	}
-	if info.Config.MaxAge != spec.MaxAge {
-		return &streamConfigCompatibilityError{err: fmt.Errorf(
-			"existing stream %q has max age %s, plan requires %s",
-			spec.Name, info.Config.MaxAge, spec.MaxAge)}
+	if err := ensureStreamSubjects(ctx, js, info.Config, []string{spec.Subject}); err != nil {
+		return spec, err
 	}
-	return ensureStreamSubjects(ctx, js, info.Config, []string{spec.Subject})
+	return spec, nil
+}
+
+func maxAgeAllowedByPlan(maxAge, min, max time.Duration) bool {
+	if max <= min {
+		return maxAge == min
+	}
+	return maxAge >= min && maxAge < max
 }
 
 // provisionStreams creates missing streams and updates only the
-// subject list of compatible existing streams. Incompatible
-// configurations fail the provisioning run.
+// subject list of compatible existing streams. Existing retention
+// and max-age values are preserved in the returned specs.
 func provisionStreams(ctx context.Context, js jetstream.JetStream, gen streamGeneratorConfig, rng *rand.Rand, stats *swarmStats) ([]streamSpec, error) {
 	var ok []streamSpec
 	for _, spec := range generateStreamSpecs(gen, rng) {
-		if err := provisionStream(ctx, js, spec); err != nil {
+		provisionedSpec, err := provisionStreamForPlan(ctx, js, spec, gen)
+		if err != nil {
 			stats.StreamErrors.Add(1)
 			stats.logEvent(fmt.Sprintf("ERR creating %s: %v", spec.Name, err))
 			var compatibilityErr *streamConfigCompatibilityError
@@ -139,7 +186,7 @@ func provisionStreams(ctx context.Context, js jetstream.JetStream, gen streamGen
 			}
 			continue
 		}
-		ok = append(ok, spec)
+		ok = append(ok, provisionedSpec)
 		stats.StreamsProvisioned.Add(1)
 	}
 	stats.logEvent(fmt.Sprintf("Provisioned %d streams", len(ok)))
