@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"os"
@@ -71,7 +72,7 @@ func runSwarmCmd(cmd *cobra.Command, args []string) error {
 
 	snap, err := runSwarm(ctx, js, plan, chaos, newSwarmRNG(swarmSeed))
 	if err != nil {
-		return shutdownResult(ctx, err)
+		return swarmShutdownResult(ctx, err)
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "Provisioned %d stream(s)\n", snap.StreamsProvisioned)
 
@@ -92,12 +93,15 @@ func runSwarm(ctx context.Context, js jetstream.JetStream, plan swarmPlan, allow
 	nc := js.Conn()
 
 	var wg sync.WaitGroup
+	reaperErrors := make(chan error, 3)
 	if chaosEnabled(plan, allowChaos) {
 		for i := 0; i < 3; i++ {
 			wg.Add(1)
 			go func(reaperID int) {
 				defer wg.Done()
-				runChaosReaper(ctx, js, streams, stats, reaperID+1, rng.NewRand())
+				if err := runChaosReaper(ctx, js, streams, stats, reaperID+1, rng.NewRand()); err != nil {
+					reaperErrors <- fmt.Errorf("chaos reaper %d: %w", reaperID+1, err)
+				}
 			}(i)
 		}
 	}
@@ -116,8 +120,13 @@ func runSwarm(ctx context.Context, js jetstream.JetStream, plan swarmPlan, allow
 		}(cfg)
 	}
 	wg.Wait()
+	close(reaperErrors)
 
-	return stats.snapshot(), nil
+	var errs []error
+	for err := range reaperErrors {
+		errs = append(errs, err)
+	}
+	return stats.snapshot(), errors.Join(errs...)
 }
 
 // swarmServerURL resolves the effective server URL for a swarm run:

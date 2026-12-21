@@ -76,7 +76,7 @@ nats-exp swarm --plan swarm-plan.yaml --duration 30s  # override duration
 nats-exp swarm --allow-chaos                          # enable destructive chaos reapers
 ```
 
-Flags: `--plan` (default `swarm-plan.yaml`), `--seed` (`0` = random, otherwise reproducible), `--duration` (override the plan's `simulation.duration`), `--allow-chaos` (chaos reapers run only with this flag *and* non-zero chaos probabilities in the plan; without it a warning is printed and streams are left untouched).
+Flags: `--plan` (default `swarm-plan.yaml`), `--seed` (`0` = random, otherwise reproducible), `--duration` (override the plan's `simulation.duration`), `--allow-chaos` (chaos reapers run only with this flag *and* non-zero chaos probabilities in the plan; without it a warning is printed and streams are left untouched). On shutdown, any stream deleted by a reaper is restored using a separate cleanup deadline (15 seconds); the run returns an error if restoration cannot be confirmed.
 
 The plan file (see the committed `swarm-plan.yaml` for a full example) declares the simulation duration and NATS URL (`--server`/`NATS_URL` take precedence over the plan), the stream generator (count, name prefix, subject template with one `%d`, retentions, max-age range, chaos probabilities), and publisher/subscriber pools (target sizes, spawn intervals, worker TTLs, sector ranges, work/failure probabilities). The plan is strictly decoded and fully validated before anything connects — invalid durations, probabilities, or sector ranges fail fast with a specific error.
 

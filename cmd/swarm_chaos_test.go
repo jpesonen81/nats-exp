@@ -2,8 +2,12 @@ package cmd
 
 import (
 	"context"
+	"errors"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/nats-io/nats.go/jetstream"
 )
 
 func TestChaosEnabled(t *testing.T) {
@@ -24,10 +28,13 @@ func TestChaosEnabled(t *testing.T) {
 
 func fastChaosTicks(t *testing.T) {
 	t.Helper()
-	origBase, origRespawn := chaosTickBase, chaosRespawnDelay
+	origBase, origRespawn, origRestore := chaosTickBase, chaosRespawnDelay, chaosRestoreTimeout
 	chaosTickBase = 10 * time.Millisecond
 	chaosRespawnDelay = 10 * time.Millisecond
-	t.Cleanup(func() { chaosTickBase, chaosRespawnDelay = origBase, origRespawn })
+	chaosRestoreTimeout = 15 * time.Second
+	t.Cleanup(func() {
+		chaosTickBase, chaosRespawnDelay, chaosRestoreTimeout = origBase, origRespawn, origRestore
+	})
 }
 
 func chaosGen() streamGeneratorConfig {
@@ -123,5 +130,95 @@ func TestRunChaosReaperDeletesAndRespawns(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("never observed a deleted stream respawned (nukes=%d)", stats.ChaosNukes.Load())
+	}
+}
+
+func TestRunChaosReaperRestoresDeletedStreamAfterCancellation(t *testing.T) {
+	fastChaosTicks(t)
+	chaosRespawnDelay = time.Hour
+	js := startTestServer(t)
+	gen := chaosGen()
+	gen.ChaosDeleteProb, gen.ChaosPurgeProb = 1, 0
+	stats := &swarmStats{}
+	specs, err := provisionStreams(context.Background(), js, gen, newSwarmRNG(1).NewRand(), stats)
+	if err != nil {
+		t.Fatalf("provision: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- runChaosReaper(ctx, js, specs, stats, 1, newSwarmRNG(5).NewRand())
+	}()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for stats.ChaosNukes.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if stats.ChaosNukes.Load() == 0 {
+		cancel()
+		t.Fatal("reaper did not delete a stream")
+	}
+	cancel()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("reaper failed to restore deleted stream: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("reaper did not finish restoration after cancel")
+	}
+	for _, spec := range specs {
+		if _, err := js.Stream(context.Background(), spec.Name); err != nil {
+			t.Errorf("stream %s missing after shutdown restoration: %v", spec.Name, err)
+		}
+	}
+}
+
+type failingRestoreJetStream struct {
+	jetstream.JetStream
+	deleted chan struct{}
+	once    sync.Once
+}
+
+func (f *failingRestoreJetStream) DeleteStream(context.Context, string) error {
+	f.once.Do(func() { close(f.deleted) })
+	return nil
+}
+
+func (f *failingRestoreJetStream) CreateOrUpdateStream(context.Context, jetstream.StreamConfig) (jetstream.Stream, error) {
+	return nil, errors.New("restore unavailable")
+}
+
+func TestRunChaosReaperReturnsRestorationFailure(t *testing.T) {
+	fastChaosTicks(t)
+	chaosRestoreTimeout = 50 * time.Millisecond
+	js := &failingRestoreJetStream{deleted: make(chan struct{})}
+	specs := []streamSpec{{Name: "SW_01", Subject: "sw.01.events.>", ChaosDeleteProb: 1}}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- runChaosReaper(ctx, js, specs, &swarmStats{}, 1, newSwarmRNG(5).NewRand())
+	}()
+	select {
+	case <-js.deleted:
+	case <-time.After(5 * time.Second):
+		cancel()
+		t.Fatal("reaper did not delete a stream")
+	}
+	cancel()
+
+	select {
+	case err := <-done:
+		var restoreErr *chaosRestoreError
+		if !errors.As(err, &restoreErr) {
+			t.Fatalf("got %v, want chaos restoration error", err)
+		}
+		if swarmShutdownResult(ctx, err) == nil {
+			t.Fatal("swarmShutdownResult suppressed a failed restoration")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("reaper did not report restoration failure")
 	}
 }
