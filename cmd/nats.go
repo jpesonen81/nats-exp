@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -19,6 +20,19 @@ const defaultStreamName = "TEST_STREAM"
 // signalContext returns a context cancelled on SIGINT/SIGTERM.
 func signalContext(parent context.Context) (context.Context, context.CancelFunc) {
 	return signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
+}
+
+// shutdownResult converts an operation error caused by ctx being
+// cancelled (requested shutdown via SIGINT/SIGTERM) into success, so
+// an interrupt mid-operation exits cleanly instead of failing.
+// Unrelated errors, and cancellation errors from a context that was
+// not cancelled, are preserved.
+func shutdownResult(ctx context.Context, err error) error {
+	if err != nil && ctx.Err() != nil &&
+		(errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+		return nil
+	}
+	return err
 }
 
 // connectJetStream connects to NATS and returns the connection plus a

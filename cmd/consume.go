@@ -48,12 +48,12 @@ func runConsumeCmd(cmd *cobra.Command, args []string) error {
 
 	// Ensure the stream exists so consume can start before publish.
 	if err := ensureStream(ctx, js, streamName); err != nil {
-		return err
+		return shutdownResult(ctx, err)
 	}
 
-	return consumeLoop(ctx, js, streamName,
+	return shutdownResult(ctx, consumeLoop(ctx, js, streamName,
 		subscribedSubject(streamName, consumeSubjectFlag),
-		cmd.OutOrStdout(), log.Default())
+		cmd.OutOrStdout(), log.Default()))
 }
 
 // consumeLoop consumes messages from stream matching subject (as the
@@ -66,7 +66,7 @@ func consumeLoop(ctx context.Context, js jetstream.JetStream, stream, subject st
 		FilterSubject:  subject,
 	})
 	if err != nil {
-		return fmt.Errorf("create consumer on stream %q filtering %q: %w", stream, subject, err)
+		return shutdownResult(ctx, fmt.Errorf("create consumer on stream %q filtering %q: %w", stream, subject, err))
 	}
 
 	cc, err := cons.Consume(func(m jetstream.Msg) {
@@ -76,7 +76,7 @@ func consumeLoop(ctx context.Context, js jetstream.JetStream, stream, subject st
 		}
 	})
 	if err != nil {
-		return fmt.Errorf("consume from stream %q: %w", stream, err)
+		return shutdownResult(ctx, fmt.Errorf("consume from stream %q: %w", stream, err))
 	}
 	defer cc.Stop()
 

@@ -49,10 +49,10 @@ func runPublishCmd(cmd *cobra.Command, args []string) error {
 	log.Println("Connected to NATS")
 
 	if err := ensureStream(ctx, js, streamName); err != nil {
-		return err
+		return shutdownResult(ctx, err)
 	}
 
-	return publishLoop(ctx, js, publishedSubject(streamName, publishSubjectFlag), log.Default(), randomInterval)
+	return shutdownResult(ctx, publishLoop(ctx, js, publishedSubject(streamName, publishSubjectFlag), log.Default(), randomInterval))
 }
 
 // randomInterval returns a random delay of 1-5 seconds.
@@ -73,7 +73,7 @@ func publishLoop(ctx context.Context, js jetstream.JetStream, subject string, lo
 
 		msg := "Time " + time.Now().Format("15:04:05")
 		if _, err := js.Publish(ctx, subject, []byte(msg)); err != nil {
-			return fmt.Errorf("publish to %q: %w", subject, err)
+			return shutdownResult(ctx, fmt.Errorf("publish to %q: %w", subject, err))
 		}
 		logger.Println("Published: " + msg)
 	}
