@@ -1,0 +1,45 @@
+# Minimal swarm plan demonstrating --allow-chaos
+# Run with: nats-exp swarm --plan swarm-plan-minimal.yaml --allow-chaos
+
+simulation:
+  name: "minimal-chaos"
+  duration: "30s"
+  nats_url: "nats://127.0.0.1:4222"
+
+stream_generator:
+  count: 5
+  name_prefix: "MIN_"
+  subject_template: "min.%02d.events.>"
+  retentions: ["limits"]
+  max_age:
+    min: "10s"
+    max: "30s"
+  chaos_delete_prob: 0.2
+  chaos_purge_prob: 0.1
+
+publishers:
+  - role: "PUB"
+    target_pool_size: 2
+    spawn_interval: "500ms"
+    ttl:
+      min: "5s"
+      max: "15s"
+    publish:
+      interval: "200ms"
+      sector_range: [1, 5]
+      event_types: ["temp"]
+
+subscribers:
+  - role: "SUB"
+    target_pool_size: 4
+    spawn_interval: "100ms"
+    ttl:
+      min: "2s"
+      max: "10s"
+    consume:
+      streams_per_worker: {min: 1, max: 2}
+      sector_range: [1, 5]
+      work_duration:
+        min: "5ms"
+        max: "50ms"
+      failure_probability: 0.1
