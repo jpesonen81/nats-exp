@@ -4,6 +4,36 @@
 
 [NATS.io](https://nats.io/) is a cloud-native, open-source messaging and persistence system. This repository contains basic NATS client functionality implemented in Go.
 
+## Local development setup
+
+Prerequisites: Go 1.26 or newer and Docker with the Compose plugin. From the
+repository root, run the tests and build the CLI:
+
+```sh
+go test ./...
+go build -o nats-exp .
+```
+
+To try it against a local JetStream server, start NATS and publish a few
+messages:
+
+```sh
+docker compose up -d
+./nats-exp publish --count 3 --interval 100ms
+```
+
+Stop the server when finished with `docker compose down`. This preserves the
+`nats-data` volume; see the NATS server section below for how to remove stored
+messages.
+
+The CI checks can also be run locally:
+
+```sh
+test -z "$(gofmt -l .)"
+go vet ./...
+go test -race ./...
+```
+
 ## NATS server
 
 The NATS server runs in Docker Compose using the `nats:2.15.4-alpine` image. The Compose configuration enables JetStream, which the `nats-exp publish` and `nats-exp consume` commands use.
